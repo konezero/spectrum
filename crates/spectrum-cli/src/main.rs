@@ -5,6 +5,7 @@ use spectrum_cli::{Command, USAGE, diagnose, parse, run, snapshot_to, version_li
 mod canvas_adapter;
 mod capture_worker;
 mod component_tracks;
+mod compose;
 mod headless_mcp;
 mod input_lock;
 mod input_worker;

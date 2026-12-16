@@ -2,7 +2,8 @@
 //!
 //! No action reaches a surface without a lease on it:
 //! - **Exclusive and short.** A lease lasts at most `MAX_LEASE` and can be renewed. It
-//!   is bound to one surface and generation; a resize or recreation makes it stale.
+//!   is bound to one surface and generation; a resize or recreation makes it stale,
+//!   unless the host lets it follow the resize (`InputControl::follow_generation`).
 //! - **Ended by the person.** If the real cursor is not where the last action left it,
 //!   or the backend saw the person's own input, the lease ends before anything else
 //!   is sent. Callers also poll `check_person` while a lease lasts, so this counts when
@@ -229,6 +230,20 @@ impl InputControl {
         lease.generation = target.generation;
         self.lease = Some(lease);
         Ok(lease)
+    }
+
+    /// Moves the lease to `target`'s newer generation, for a caller whose positions
+    /// (`generation`) already refer to it: a window that went fullscreen, say. Nothing
+    /// changes for another surface or for positions from an older generation, and the
+    /// deadline stays. A host whose leases a person approved need not call this.
+    pub fn follow_generation(&mut self, target: Target, generation: Generation) {
+        if let Some(lease) = &mut self.lease
+            && lease.surface == target.surface
+            && generation == target.generation
+            && lease.generation < target.generation
+        {
+            lease.generation = target.generation;
+        }
     }
 
     /// Ends the lease (a release, an expiry, or the session ending).
@@ -1190,6 +1205,53 @@ mod tests {
             ErrorKind::CancelledByPerson
         );
         assert_eq!(sink.sent.len(), 1);
+    }
+
+    #[test]
+    fn a_lease_follows_a_resize_only_for_positions_from_the_new_generation() {
+        let (mut control, mut sink) = (InputControl::new(), sink());
+        let granted = control.grant(&mut sink, T, 10_000_000_000, at(0)).unwrap();
+        let resized = Target {
+            generation: Generation(3),
+            ..T
+        };
+        let act = |control: &mut InputControl, sink: &mut Fake, generation| {
+            control.act(sink, resized, generation, &click(1.0, 1.0), None, at(1))
+        };
+        assert_eq!(
+            refused(&act(&mut control, &mut sink, resized.generation)),
+            ErrorKind::StaleReference
+        );
+
+        // Positions from before the resize do not move the lease.
+        control.follow_generation(resized, T.generation);
+        assert_eq!(control.lease(at(1)), Some(granted));
+        // Nor does another surface.
+        let other = Target {
+            surface: SurfaceId(8),
+            ..resized
+        };
+        control.follow_generation(other, other.generation);
+        assert_eq!(control.lease(at(1)), Some(granted));
+        assert!(sink.sent.is_empty());
+
+        control.follow_generation(resized, resized.generation);
+        let followed = control.lease(at(1)).unwrap();
+        assert_eq!(followed.generation, resized.generation);
+        assert_eq!(followed.id, granted.id);
+        assert_eq!(followed.expires_at, granted.expires_at);
+        assert_eq!(
+            refused(&act(&mut control, &mut sink, T.generation)),
+            ErrorKind::StaleReference
+        );
+        assert_eq!(
+            act(&mut control, &mut sink, resized.generation).delivery,
+            DeliveryStatus::Sent
+        );
+
+        // It never goes back.
+        control.follow_generation(T, T.generation);
+        assert_eq!(control.lease(at(1)).unwrap().generation, resized.generation);
     }
 
     #[test]

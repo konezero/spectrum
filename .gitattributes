@@ -1,3 +1,5 @@
 # Shell scripts run under bash on Linux (also from a Windows checkout through WSL),
 # so they keep LF whatever core.autocrlf says.
 *.sh text eol=lf
+# cmd.exe misreads batch files with LF line ends.
+*.cmd text eol=crlf

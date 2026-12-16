@@ -1,12 +1,15 @@
 @echo off
-rem Starts the Spectrum MCP server; input tools only when the person turned them on.
-if exist "%~dp0..\bin\spectrum.exe" if exist "%~dp0..\bin\spectrum-canvas.exe" goto run
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0fetch.ps1" 1>&2 <nul
-if errorlevel 1 exit /b 1
-:run
+rem Starts the Spectrum MCP server from the verified programs.
+rem Input tools only when the person turned them on; never with the argument no-input.
+set "SPECTRUM_PLUGIN_BIN="
+for /f "delims=" %%D in ('powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0fetch.ps1" ^<nul') do set "SPECTRUM_PLUGIN_BIN=%%D"
+if not defined SPECTRUM_PLUGIN_BIN exit /b 1
+set "SPECTRUM_PLUGIN_EXE=%~dp0..\bin\%SPECTRUM_PLUGIN_BIN%\spectrum.exe"
+if /i "%~1"=="no-input" goto plain
 if /i "%SPECTRUM_PLUGIN_INPUT%"=="true" goto input
-"%~dp0..\bin\spectrum.exe" mcp
+:plain
+"%SPECTRUM_PLUGIN_EXE%" mcp
 exit /b %errorlevel%
 :input
-"%~dp0..\bin\spectrum.exe" mcp --allow-input
+"%SPECTRUM_PLUGIN_EXE%" mcp --allow-input
 exit /b %errorlevel%

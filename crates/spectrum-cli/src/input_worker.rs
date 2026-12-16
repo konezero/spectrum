@@ -684,6 +684,9 @@ impl InputWorker {
                 InputAction::Type { text } => Some((text.as_str(), state.sink.focused_text())),
                 _ => None,
             };
+            // A resize inside the interaction (fullscreen, say) must not end it: a
+            // caller that names the new generation has seen the new geometry.
+            state.control.follow_generation(target, generation);
             let receipt = state.control.act_cancellable(
                 state.sink.as_mut(),
                 InputActionRequest {
@@ -2803,6 +2806,29 @@ mod tests {
                 .unwrap_err()
                 .contains("cancelled_by_person")
         );
+    }
+
+    #[test]
+    fn an_interaction_goes_on_after_a_resize_for_the_new_generation_only() {
+        let worker = InputWorker::new(Box::new(Fake {
+            person: Arc::new(AtomicBool::new(false)),
+        }));
+        let id = worker.start(target(), 60, None).unwrap()["interaction"]
+            .as_u64()
+            .unwrap();
+        let key = InputAction::Key {
+            key: spectrum_contracts::Key::ENTER,
+        };
+        let resized = Target {
+            generation: Generation(3),
+            ..target()
+        };
+        let act = |generation| {
+            worker.act(id, resized, generation, None, &key).unwrap()["delivery"].clone()
+        };
+        assert_eq!(act(target().generation), "refused");
+        assert_eq!(act(resized.generation), "sent");
+        assert_eq!(act(target().generation), "refused");
     }
 
     #[test]

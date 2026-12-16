@@ -58,11 +58,15 @@ function Install-File([string] $From, [string] $To) {
 New-Item -ItemType Directory -Force -Path (Join-Path $Destination '.claude-plugin'), $plugin | Out-Null
 $source = Join-Path $repo 'plugins\claude-code\spectrum'
 foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force) {
+    # release.json pins the published programs; this package holds the ones given here.
+    if ($file.Name -eq 'release.json') { continue }
     Install-File $file.FullName (Join-Path $plugin $file.FullName.Substring($source.Length + 1))
 }
 foreach ($name in 'spectrum-computer', 'spectrum-design-qa') {
     Install-File (Join-Path $repo "skills\$name\SKILL.md") (Join-Path $plugin "skills\$name\SKILL.md")
 }
+$pin = Join-Path $plugin 'release.json'
+if (Test-Path -LiteralPath $pin) { Remove-Item -LiteralPath $pin -Force }
 Install-File $SpectrumExe (Join-Path $plugin 'bin\spectrum.exe')
 Install-File $CanvasExe (Join-Path $plugin 'bin\spectrum-canvas.exe')
 # Programs replaced earlier go once nothing runs them.

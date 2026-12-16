@@ -86,6 +86,18 @@ foreach ($path in @($staging, $archive, "$archive.sha256")) {
 New-Item -ItemType Directory -Path $staging -Force | Out-Null
 Copy-Item -LiteralPath $binary -Destination (Join-Path $staging 'spectrum.exe')
 $hash = (Get-FileHash -LiteralPath (Join-Path $staging 'spectrum.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+# A package without its licences is not written: the generator fails on a crate with no text.
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $staging 'LICENSE')
+try {
+    Invoke-Native 'python' @('-I', (Join-Path $PSScriptRoot 'third-party-licenses.py'), $repo, (Join-Path $staging 'THIRD_PARTY_LICENSES.txt')) | Out-Host
+} catch {
+    Remove-Item -LiteralPath $staging -Recurse -Force
+    throw
+}
+$files = @(foreach ($entry in 'spectrum.exe', 'LICENSE', 'THIRD_PARTY_LICENSES.txt') {
+    $path = Join-Path $staging $entry
+    [ordered]@{ path = $entry; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant(); bytes = (Get-Item -LiteralPath $path).Length }
+})
 $manifest = [ordered]@{
     schema = 1
     name = 'spectrum'
@@ -95,10 +107,10 @@ $manifest = [ordered]@{
     dirty = $dirty
     target = $targetTriple
     rustc = $rustc
-    files = @([ordered]@{ path = 'spectrum.exe'; sha256 = $hash; bytes = (Get-Item -LiteralPath (Join-Path $staging 'spectrum.exe')).Length })
+    files = $files
     managed_path = "UniverseSpectrum/core/$($hash.Substring(0, 12).ToUpperInvariant())/spectrum.exe"
     entry_points = [ordered]@{ mcp = 'spectrum.exe mcp'; version = 'spectrum.exe version'; diagnose = 'spectrum.exe diagnose' }
-    license = $null
+    license = 'AGPL-3.0-only'
 }
 $json = $manifest | ConvertTo-Json -Depth 5
 # UTF-8 without a byte order mark, in both PowerShell editions.

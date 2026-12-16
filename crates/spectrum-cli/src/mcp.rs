@@ -3235,22 +3235,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         target_session: 0,
         instance,
     };
-    let output: wait_response::Output =
-        std::sync::Arc::new(std::sync::Mutex::new(Box::new(io::stdout())));
-    let mut waits = wait_response::Manager::new(std::sync::Arc::clone(&output));
     let (event_tx, event_rx) = std::sync::mpsc::sync_channel(1);
     let input_tx = event_tx.clone();
-    std::thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut input = stdin.lock();
-        loop {
-            let next = read_mcp_line(&mut input, || Ok(()));
-            let done = !matches!(next, Ok(Some(_)));
-            if input_tx.send(MainEvent::Input(next)).is_err() || done {
-                break;
-            }
-        }
-    });
+    let mut input = io::BufReader::new(io::stdin());
+    let output: wait_response::Output =
+        std::sync::Arc::new(std::sync::Mutex::new(crate::compose::start(
+            move || read_mcp_line(&mut input, || Ok(())),
+            move |next| input_tx.send(MainEvent::Input(next)).is_ok(),
+        )));
+    let mut waits = wait_response::Manager::new(std::sync::Arc::clone(&output));
     let mut input_closed = false;
     let mut input_error = None;
     let mut output_error = None;
@@ -7919,8 +7912,8 @@ impl Server {
                     ),
                     tool(
                         "target_attach",
-                        "Attach to a listed window in the enabled desktop scope. Live inventory and capture-open run in one background attachment slot so cancellation notifications remain processable. The worker revalidates the listed identity before and after opening a candidate; it never replaces the current attachment itself. The MCP loop rechecks scope revision and current target_session, commits the candidate before writing success, and drops it on cancellation, stale scope, or failure. While pending, other tool calls and host scope requests return busy; scope_status reports the still-committed target. Cancellation cannot interrupt native inventory or capture-open. If stdin reaches EOF, the loop drains an active attachment completion before exiting. A first target-bound request with a startup selector uses the same background inventory/open handoff, then resumes the original request after commit; other resumed preflight checks may still be synchronous.",
-                        json!({"target_ref":{"type":"string"},"target_session":{"type":"string"}}),
+                        "Attach to a window in the enabled desktop scope, by target_ref from target_list or by title_contains when exactly one listed window matches. To start working in one call, add interact: true (also starts an interaction and focuses the window; the result has interaction, generation and focus, which is sent or the reason it was refused) and image: true (also returns the masked window image). A step refused after the attachment is reported in the result and the attachment is kept. Live inventory and capture-open run in one background attachment slot so cancellation notifications remain processable. The worker revalidates the listed identity before and after opening a candidate; it never replaces the current attachment itself. The MCP loop rechecks scope revision and current target_session, commits the candidate before writing success, and drops it on cancellation, stale scope, or failure. While pending, other tool calls and host scope requests return busy; scope_status reports the still-committed target. Cancellation cannot interrupt native inventory or capture-open. If stdin reaches EOF, the loop drains an active attachment completion before exiting. A first target-bound request with a startup selector uses the same background inventory/open handoff, then resumes the original request after commit; other resumed preflight checks may still be synchronous.",
+                        json!({"target_ref":{"type":"string","description":"From target_list; give this or title_contains"},"title_contains":{"type":"string","minLength":1,"maxLength":300,"description":"Attach the one listed window whose title contains this"},"interact":{"type":"boolean","default":false,"description":"Also start an interaction and focus the window; input still needs --allow-input"},"image":{"type":"boolean","default":false,"description":"Also return the masked window image"},"target_session":{"type":"string"}}),
                     ),
                     tool(
                         "target_elements",
@@ -9098,7 +9091,11 @@ impl Server {
                         register_worker,
                     )
                 };
-                let result = batch::run(&plan, steps, &stop, final_image);
+                let mut watch = SessionWatch {
+                    session: Arc::clone(&session),
+                    baseline: None,
+                };
+                let result = batch::run_watched(&plan, steps, &stop, &mut watch, final_image);
                 ledger
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -9962,7 +9959,7 @@ fn tool(name: &str, description: &str, properties: Value) -> Value {
     ) {
         schema["properties"]["target_session"] = json!({"type":"string","description":"Required for target-dependent calls when desktop scope is enabled; use target_attach or state."});
     }
-    if name == "target_attach" || name == "target_elements" || name == "target_image" {
+    if name == "target_elements" || name == "target_image" {
         schema["required"] = json!(["target_ref"]);
     }
     if name == "display_attach" {
@@ -10072,7 +10069,7 @@ fn input_tools() -> Vec<Value> {
     ];
     out.push(build(
         crate::interaction_batch::TOOL,
-        "Run up to 32 predictable input steps (click, hover, scroll, drag, key, type) in order inside one active interaction, then return one masked attached-window image so a single call does what would otherwise take one call per step plus an image call. Use it for steps whose coordinates and keys you already know; check the result in the final image, and use individual tools when the next step depends on what you see. Each step goes through exactly the same checks as its individual tool (input opt-in, scope, lease, interaction, target_session, surface generation, live window or display check, foreground/hit-test, take-back); the batch grants no permission and does not extend the lease. interaction and generation apply to every step; steps may not set them. The batch stops at the first step that is not delivered as sent, or after a type step whose receipt says text_check differs, and never retries: receipts lists the steps sent, failed_step has the step's receipt (refused or partial) or error (delivery not_sent), steps_not_run counts the rest. Cancelling the request, interaction_cancel or a person taking control back stops it before the next step and skips the image. wait_ms (0 to 5000 per step, 15000 in total) pauses after a step; the whole loop has a 60 s budget. image (default true) uses the image tool's masked path with an optional region; a display target has no masked image path, so pass image:false there and check with display_image. batch_id is required: repeating it with the same arguments returns the earlier summary without sending again (image not re-captured), repeating it with different arguments is refused; ids live in server memory only. Delivery is not proof of a UI result.",
+        "Run up to 32 predictable input steps (click, hover, scroll, drag, key, type) in order inside one active interaction, then return one masked attached-window image so a single call does what would otherwise take one call per step plus an image call. Use it for steps whose coordinates and keys you already know; check the result in the final image, and use individual tools when the next step depends on what you see. Each step goes through exactly the same checks as its individual tool (input opt-in, scope, lease, interaction, target_session, surface generation, live window or display check, foreground/hit-test, take-back); the batch grants no permission and does not extend the lease. interaction and generation apply to every step; steps may not set them. The batch stops at the first step that is not delivered as sent, or after a type step whose receipt says text_check differs, and never retries: receipts lists the steps sent, failed_step has the step's receipt (refused or partial) or error (delivery not_sent), steps_not_run counts the rest. Cancelling the request, interaction_cancel or a person taking control back stops it before the next step and skips the image. After a step that opens or loads something, use wait: \"settle\" instead of guessing a pause: it goes on as soon as the surface has changed and been still for 250 ms, or has not changed for 400 ms, at most wait_ms (default 3000), and the step's receipt gets settle.outcome (settled, no_change or timeout). When you know something will appear but it may take longer than 400 ms to start drawing, use wait: \"change\": it waits for the first change, up to wait_ms, then for the same stillness. wait_ms alone (0 to 5000 per step, 15000 in total) is a fixed pause after a step; the whole loop has a 60 s budget. image (default true) uses the image tool's masked path with an optional region; a display target has no masked image path, so pass image:false there and check with display_image. finish: true also ends the interaction when every step was sent (interaction_finished in the summary); after a stopped batch it stays open. batch_id is required: repeating it with the same arguments returns the earlier summary without sending again (image not re-captured), repeating it with different arguments is refused; ids live in server memory only. Delivery is not proof of a UI result.",
         json!({
             "batch_id":{"type":"string","minLength":1,"maxLength":128,"description":"Caller-chosen id; reuse only to fetch the result of the same batch again"},
             "interaction":{"type":"integer","minimum":1},
@@ -10091,6 +10088,7 @@ fn input_tools() -> Vec<Value> {
                     "key":{"type":"string","description":"Same key names and modifier combinations as the key tool, with the same refusals"},
                     "dx":{"type":"integer"},
                     "dy":{"type":"integer"},
+                    "wait":{"type":"string","enum":["settle","change"],"description":"Wait after this step until the surface is still (settle), or until it has changed and is still (change); wait_ms then caps the wait (default 3000)"},
                     "wait_ms":{"type":"integer","minimum":0,"maximum":crate::interaction_batch::MAX_STEP_WAIT_MS},
                     "guard":{"type":"boolean","default":true,"description":"false skips the observed_frame guard for this pointer step"},
                     "guard_region":{"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4,"description":"Area to guard instead of the 64 px box around the step's point; needs observed_frame"}
@@ -10100,6 +10098,7 @@ fn input_tools() -> Vec<Value> {
             }},
             "observed_frame":{"type":"integer","minimum":1,"description":"Optional guard: the frame id you looked at (image metadata frame). Before each click, drag, hover or scroll step, the 64 px box around its point (or its guard_region) must be unchanged since that frame per retained change evidence; otherwise that step is refused as stale_reference, unsent, and the batch stops. Changes made by earlier steps of the batch count too: set guard:false on a step that aims at what an earlier step opens."},
             "image":{"type":"boolean","default":true},
+            "finish":{"type":"boolean","default":false,"description":"End the interaction after a completed batch, saving the interaction_finish call"},
             "region":{"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4,"description":"Optional [x,y,width,height] crop of the final image in window-local physical pixels"}
         }),
         vec!["batch_id", "interaction", "generation", "steps"],
@@ -10772,6 +10771,39 @@ fn attached_request_source_sample(
         .ok_or_else(|| "stale_reference: capture session is closed".to_owned())?;
     let had_frame_at_request = session.newest_observation().is_some();
     Ok((requested_at, had_frame_at_request))
+}
+
+/// What a `wait: "settle"` batch step watches: tile changes of the attached surface.
+struct SessionWatch {
+    session: Arc<std::sync::Mutex<Session>>,
+    baseline: Option<FrameId>,
+}
+
+impl crate::interaction_batch::Watch for SessionWatch {
+    fn mark(&mut self) {
+        self.baseline = lock_attached_session_cancellable(&self.session, || false, "")
+            .ok()
+            .and_then(|mut session| session.newest_observation().map(|o| o.frame));
+    }
+
+    fn sample(&mut self) -> Option<(bool, Duration)> {
+        let mut session = self.session.try_lock().ok()?;
+        let Some(baseline) = self.baseline else {
+            self.baseline = session.newest_observation().map(|o| o.frame);
+            return None;
+        };
+        let Ok((changes, quiet)) = session.changes_since(baseline, None) else {
+            // The baseline expired or the surface was resized: count from here on.
+            self.baseline = session.newest_observation().map(|o| o.frame);
+            return Some((true, Duration::ZERO));
+        };
+        // Quiet counts only up to the last successful capture poll.
+        let poll_age = session.freshness().since_last_poll_nanos?;
+        Some((
+            changes.area.is_some(),
+            Duration::from_nanos(quiet.saturating_sub(poll_age)),
+        ))
+    }
 }
 
 fn lock_attached_session_cancellable<'a>(

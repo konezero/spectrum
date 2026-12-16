@@ -1,6 +1,6 @@
 {
   "name": "spectrum",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "See the windows on your screen and get answers drawn on top of them. Windows only.",
   "license": "AGPL-3.0-only",
   "skills": "./skills/",
@@ -8,7 +8,7 @@
   "interface": {
     "displayName": "Spectrum",
     "shortDescription": "Answers drawn on your screen",
-    "longDescription": "Lets Codex see the windows on your screen and explain things by drawing on them with Spectrum Canvas. Clicking and typing are off unless you turn them on.",
+    "longDescription": "Lets Codex see the windows on your screen and explain things by drawing on them with Spectrum Canvas. Clicking and typing are off.",
     "developerName": "konezero",
     "category": "Productivity"
   }

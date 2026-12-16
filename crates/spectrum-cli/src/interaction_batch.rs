@@ -27,6 +27,33 @@ const MAX_BATCH_ID_CHARS: usize = 128;
 /// Completed batches remembered for `batch_id` replay in this server process.
 const LEDGER_CAPACITY: usize = 32;
 const WAIT_SLICE: Duration = Duration::from_millis(10);
+/// `wait: "settle"`: how long the surface must stay unchanged after it changed.
+const SETTLE_QUIET: Duration = Duration::from_millis(250);
+/// `wait: "settle"`: how long to wait for a first change before going on without one.
+const SETTLE_NO_CHANGE: Duration = Duration::from_millis(400);
+/// `wait: "settle"`: the longest wait when the step gives no `wait_ms`.
+const SETTLE_DEFAULT_CAP_MS: u64 = 3_000;
+const SETTLE_SLICE: Duration = Duration::from_millis(30);
+
+/// What a settling step watches. The adapter implements it on the capture session.
+pub(crate) trait Watch {
+    /// Called before the step is sent: changes are counted from here.
+    fn mark(&mut self);
+    /// Whether the surface changed since the mark and how long it has been unchanged,
+    /// or `None` when that cannot be told right now.
+    fn sample(&mut self) -> Option<(bool, Duration)>;
+}
+
+#[cfg(test)]
+struct Unwatched;
+
+#[cfg(test)]
+impl Watch for Unwatched {
+    fn mark(&mut self) {}
+    fn sample(&mut self) -> Option<(bool, Duration)> {
+        None
+    }
+}
 
 /// Individual input tools a step may name. `focus` and interaction lifecycle
 /// tools are deliberately excluded.
@@ -57,7 +84,11 @@ pub(crate) struct Step {
     /// Arguments for the individual tool, with the batch's interaction and
     /// generation filled in and `tool`/`wait_ms` removed.
     pub arguments: Value,
+    /// A fixed pause after the step, or with `settle` the longest the wait may take.
     pub wait_ms: u64,
+    pub settle: bool,
+    /// With `settle`: a change is expected, so an unchanged surface is waited on until the cap.
+    pub await_change: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -148,7 +179,25 @@ pub(crate) fn parse(args: &Value) -> Result<Plan, String> {
                     )
                 })?,
         };
-        total_wait += wait_ms;
+        let (settle, await_change) = match step.get("wait") {
+            None | Some(Value::Null) => (false, false),
+            Some(Value::String(wait)) if wait == "settle" => (true, false),
+            Some(Value::String(wait)) if wait == "change" => (true, true),
+            Some(_) => {
+                return Err(format!(
+                    "invalid_argument: steps[{index}].wait must be \"settle\" or \"change\"; for a fixed pause use wait_ms"
+                ));
+            }
+        };
+        // A settling wait usually ends early; the batch deadline bounds it.
+        if !settle {
+            total_wait += wait_ms;
+        }
+        let wait_ms = if settle && wait_ms == 0 {
+            SETTLE_DEFAULT_CAP_MS
+        } else {
+            wait_ms
+        };
         let guarded = match step.get("guard") {
             None | Some(Value::Null) => true,
             Some(Value::Bool(guard)) => *guard,
@@ -160,7 +209,7 @@ pub(crate) fn parse(args: &Value) -> Result<Plan, String> {
         };
         let mut arguments = serde_json::Map::new();
         for (key, value) in step {
-            if !matches!(key.as_str(), "tool" | "wait_ms" | "guard") {
+            if !matches!(key.as_str(), "tool" | "wait" | "wait_ms" | "guard") {
                 arguments.insert(key.clone(), value.clone());
             }
         }
@@ -181,6 +230,8 @@ pub(crate) fn parse(args: &Value) -> Result<Plan, String> {
             tool,
             arguments: Value::Object(arguments),
             wait_ms,
+            settle,
+            await_change,
         });
     }
     if total_wait > MAX_TOTAL_WAIT_MS {
@@ -293,29 +344,53 @@ pub(crate) struct RunResult {
     pub content: Vec<Value>,
 }
 
-/// Run the steps in order. `stop` is polled before each step and during each
-/// wait; a `Some(reason)` ends the batch before the next step. The first step
-/// that is not delivered as `sent` ends the batch too. Nothing is retried.
-/// The final image is taken only when no stop reason is pending.
+#[cfg(test)]
 pub(crate) fn run(
     plan: &Plan,
     tasks: Vec<StepTask>,
     stop: &dyn Fn() -> Option<String>,
     final_image: impl FnOnce() -> Result<Vec<Value>, String>,
 ) -> RunResult {
-    run_with_deadline(
+    run_watched(plan, tasks, stop, &mut Unwatched, final_image)
+}
+
+/// Run the steps in order. `stop` is polled before each step and during each
+/// wait; a `Some(reason)` ends the batch before the next step. The first step
+/// that is not delivered as `sent` ends the batch too. Nothing is retried.
+/// The final image is taken only when no stop reason is pending.
+pub(crate) fn run_watched(
+    plan: &Plan,
+    tasks: Vec<StepTask>,
+    stop: &dyn Fn() -> Option<String>,
+    watch: &mut dyn Watch,
+    final_image: impl FnOnce() -> Result<Vec<Value>, String>,
+) -> RunResult {
+    run_inner(
         plan,
         tasks,
         stop,
+        watch,
         final_image,
         Instant::now() + MAX_BATCH_DURATION,
     )
 }
 
+#[cfg(test)]
 fn run_with_deadline(
     plan: &Plan,
     tasks: Vec<StepTask>,
     stop: &dyn Fn() -> Option<String>,
+    final_image: impl FnOnce() -> Result<Vec<Value>, String>,
+    deadline: Instant,
+) -> RunResult {
+    run_inner(plan, tasks, stop, &mut Unwatched, final_image, deadline)
+}
+
+fn run_inner(
+    plan: &Plan,
+    tasks: Vec<StepTask>,
+    stop: &dyn Fn() -> Option<String>,
+    watch: &mut dyn Watch,
     final_image: impl FnOnce() -> Result<Vec<Value>, String>,
     deadline: Instant,
 ) -> RunResult {
@@ -334,6 +409,9 @@ fn run_with_deadline(
                 "reason": format!("timeout: the batch exceeded {} s before this step", MAX_BATCH_DURATION.as_secs())
             }));
             break;
+        }
+        if step.settle {
+            watch.mark();
         }
         match task() {
             Ok(content) => {
@@ -365,9 +443,29 @@ fn run_with_deadline(
                 break;
             }
         }
-        if step.wait_ms > 0
-            && let Some(reason) = wait(Duration::from_millis(step.wait_ms), stop)
-        {
+        let cap = Duration::from_millis(step.wait_ms);
+        let interrupted = if step.settle {
+            let cap = cap.min(deadline.saturating_duration_since(Instant::now()));
+            let no_change_after = if step.await_change {
+                cap
+            } else {
+                SETTLE_NO_CHANGE
+            };
+            match settle(watch, cap, no_change_after, stop) {
+                Ok(outcome) => {
+                    if let Some(receipt) = receipts.last_mut() {
+                        receipt["settle"] = outcome;
+                    }
+                    None
+                }
+                Err(reason) => Some(reason),
+            }
+        } else if step.wait_ms > 0 {
+            wait(cap, stop)
+        } else {
+            None
+        };
+        if let Some(reason) = interrupted {
             stopped = Some(json!({"after_step":index,"reason":reason}));
             break;
         }
@@ -429,6 +527,33 @@ fn content_receipt(content: &[Value]) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Waits until the surface has changed and gone quiet, or has not changed at all for
+/// a moment, or `cap` has passed. `Err` is a stop reason that arrived meanwhile.
+fn settle(
+    watch: &mut dyn Watch,
+    cap: Duration,
+    no_change_after: Duration,
+    stop: &dyn Fn() -> Option<String>,
+) -> Result<Value, String> {
+    let started = Instant::now();
+    loop {
+        if let Some(reason) = stop() {
+            return Err(reason);
+        }
+        let waited = started.elapsed();
+        let outcome = match watch.sample() {
+            Some((true, quiet)) if quiet >= SETTLE_QUIET => Some("settled"),
+            Some((false, _)) if waited >= no_change_after => Some("no_change"),
+            _ if waited >= cap => Some("timeout"),
+            _ => None,
+        };
+        if let Some(outcome) = outcome {
+            return Ok(json!({"outcome":outcome,"waited_ms":waited.as_millis()}));
+        }
+        std::thread::sleep(SETTLE_SLICE.min(cap.saturating_sub(waited)));
+    }
+}
+
 fn wait(duration: Duration, stop: &dyn Fn() -> Option<String>) -> Option<String> {
     let until = Instant::now() + duration;
     loop {
@@ -444,6 +569,112 @@ fn wait(duration: Duration, stop: &dyn Fn() -> Option<String>) -> Option<String>
 }
 
 #[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    /// Reports the scripted answer for however long the wait has run.
+    struct Scripted<F: Fn(Duration) -> Option<(bool, Duration)>> {
+        marked: Option<Instant>,
+        answer: F,
+    }
+
+    impl<F: Fn(Duration) -> Option<(bool, Duration)>> Watch for Scripted<F> {
+        fn mark(&mut self) {
+            self.marked = Some(Instant::now());
+        }
+        fn sample(&mut self) -> Option<(bool, Duration)> {
+            (self.answer)(self.marked.expect("marked before the step").elapsed())
+        }
+    }
+
+    fn outcome(cap_ms: u64, answer: impl Fn(Duration) -> Option<(bool, Duration)>) -> Value {
+        outcome_of("settle", cap_ms, answer)
+    }
+
+    fn outcome_of(
+        wait: &str,
+        cap_ms: u64,
+        answer: impl Fn(Duration) -> Option<(bool, Duration)>,
+    ) -> Value {
+        let plan = parse(&json!({
+            "batch_id":"s","interaction":1,"generation":1,"image":false,
+            "steps":[{"tool":"key","key":"Enter","wait":wait,"wait_ms":cap_ms}]
+        }))
+        .unwrap();
+        let task: StepTask =
+            Box::new(|| Ok(vec![json!({"type":"text","text":r#"{"delivery":"sent"}"#})]));
+        let mut watch = Scripted {
+            marked: None,
+            answer,
+        };
+        let summary = run_watched(&plan, vec![task], &|| None, &mut watch, || unreachable!());
+        assert_eq!(summary.summary["status"], "completed");
+        summary.summary["receipts"][0]["settle"].clone()
+    }
+
+    #[test]
+    fn goes_on_once_a_change_has_been_quiet() {
+        let settle = outcome(5_000, |t| {
+            Some((true, t.saturating_sub(Duration::from_millis(100))))
+        });
+        assert_eq!(settle["outcome"], "settled");
+        let waited = settle["waited_ms"].as_u64().unwrap();
+        assert!((300..2_000).contains(&waited), "{waited}");
+    }
+
+    #[test]
+    fn goes_on_when_nothing_changes() {
+        let settle = outcome(5_000, |t| Some((false, t)));
+        assert_eq!(settle["outcome"], "no_change");
+        assert!(settle["waited_ms"].as_u64().unwrap() >= 400);
+    }
+
+    #[test]
+    fn change_waits_past_the_no_change_grace_for_a_late_paint() {
+        let paint = Duration::from_millis(900);
+        let settle = outcome_of("change", 5_000, move |t| {
+            Some(match t.checked_sub(paint) {
+                Some(since) => (true, since),
+                None => (false, t),
+            })
+        });
+        assert_eq!(settle["outcome"], "settled");
+        assert!(settle["waited_ms"].as_u64().unwrap() >= 1_100);
+    }
+
+    #[test]
+    fn change_that_never_comes_ends_at_the_cap() {
+        let settle = outcome_of("change", 700, |t| Some((false, t)));
+        assert_eq!(settle["outcome"], "no_change");
+        assert!(settle["waited_ms"].as_u64().unwrap() >= 700);
+    }
+
+    #[test]
+    fn a_surface_that_keeps_changing_ends_at_the_cap() {
+        let settle = outcome(300, |_| Some((true, Duration::ZERO)));
+        assert_eq!(settle["outcome"], "timeout");
+    }
+
+    #[test]
+    fn no_answer_from_capture_ends_at_the_cap() {
+        let settle = outcome(300, |_| None);
+        assert_eq!(settle["outcome"], "timeout");
+    }
+
+    #[test]
+    fn settle_has_a_default_cap_outside_the_fixed_wait_quota() {
+        let steps = vec![json!({"tool":"key","key":"Enter","wait":"settle"}); 8];
+        let plan =
+            parse(&json!({"batch_id":"s","interaction":1,"generation":1,"steps":steps})).unwrap();
+        assert!(plan.steps.iter().all(|s| s.settle && s.wait_ms == 3_000));
+        let error = parse(&json!({"batch_id":"s","interaction":1,"generation":1,
+            "steps":[{"tool":"key","key":"Enter","wait":"forever"}]}))
+        .unwrap_err();
+        assert!(error.contains("must be \"settle\" or"), "{error}");
+    }
+}
+
+#[cfg(test)]
 mod text_check_tests {
     use super::*;
 
@@ -453,6 +684,8 @@ mod text_check_tests {
             let step = |tool: &'static str| Step {
                 tool,
                 wait_ms: 0,
+                settle: false,
+                await_change: false,
                 arguments: json!({}),
             };
             let plan = Plan {
