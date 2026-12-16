@@ -9,7 +9,7 @@ Spectrum Canvas lays a see-through drawing layer over one window and follows it 
 
 1. Work out which window the request is about from the conversation and `target_list`. If several fit equally well, ask which.
 2. Call `canvas_state`. If Canvas answers and already observes that window, go to step 4.
-3. If Canvas is not running, start it on the window, with a part of the window's title that only it has:
+3. If Canvas is not running, start it on the window, with a part of the window's title that only it has. The program is `bin\spectrum-canvas.exe` in this plugin's folder; if the path below still shows a `${...}` variable, use the full path of that folder, which is two levels above the folder of this file:
 
    ```powershell
    Start-Process '${CLAUDE_PLUGIN_ROOT}\bin\spectrum-canvas.exe' -ArgumentList '--observe','"window:<part of the title>"'

@@ -1,12 +1,12 @@
 # Spectrum
 
-AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입니다. Claude Code 플러그인으로 씁니다. Windows 10/11.
+AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입니다. Claude Code와 Codex의 플러그인으로 씁니다. Windows 10/11.
 
 ![Claude에게 "이 사진 PDF로 저장하려면 어떻게 해?"라고 묻자, 사진 편집기 창 위에 누를 순서대로 세 군데가 표시되는 모습](docs/demo.png)
 
 <sub>데모 창에 실제로 물어본 결과입니다. 답을 기다리는 30초 남짓은 잘랐습니다.</sub>
 
-*Spectrum lets an AI see the windows on your screen and explain things by drawing on top of them. It runs as a Claude Code plugin, an MCP server and a small desktop app. Windows 10/11.*
+*Spectrum lets an AI see the windows on your screen and explain things by drawing on top of them. It runs as a Claude Code or Codex plugin: an MCP server and a small desktop app. Windows 10/11.*
 
 > [!NOTE]
 > **100% 바이브코딩입니다 ㅋㅋ** 저는 말만 하고 코드는 AI(Claude 등)가 썼습니다. 이 README도요. 감안하고 써 주세요.
@@ -21,7 +21,11 @@ AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입�
 
 ## 설치
 
-Windows 10/11과 [Claude Code](https://claude.com/claude-code)가 있으면 됩니다. Claude Code에서 두 줄:
+Windows 10/11이면 됩니다.
+
+### Claude Code
+
+Claude Code에서 두 줄:
 
 ```
 /plugin marketplace add konezero/spectrum
@@ -36,6 +40,22 @@ Windows 10/11과 [Claude Code](https://claude.com/claude-code)가 있으면 됩�
 - 클릭·타이핑을 허용하려면 `/plugin`에서 spectrum의 `Let Claude click and type`을 켭니다. 기본은 꺼져 있습니다.
 - 지우기: `/plugin uninstall spectrum@konezero`
 - 프로그램에는 아직 코드 서명이 없습니다.
+
+### Codex
+
+터미널에서 두 줄:
+
+```powershell
+codex plugin marketplace add konezero/spectrum
+```
+
+```powershell
+codex plugin add spectrum@konezero
+```
+
+- Codex는 그리기 전에 도구를 써도 되는지 물어봅니다. 허용하면 됩니다.
+- Codex에서는 클릭·타이핑이 꺼진 채로 동작합니다.
+- 지우기: `codex plugin remove spectrum@konezero`
 
 ### 소스에서 빌드
 

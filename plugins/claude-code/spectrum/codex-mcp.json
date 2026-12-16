@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "spectrum": {
+      "command": "cmd",
+      "args": ["/d", "/c", "scripts\\spectrum-mcp.cmd"],
+      "cwd": ".",
+      "startup_timeout_sec": 120
+    }
+  }
+}
