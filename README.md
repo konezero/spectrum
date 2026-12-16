@@ -8,6 +8,11 @@ AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입�
 
 *Spectrum lets an AI see the windows on your screen and explain things by drawing on top of them. It runs as a Claude Code plugin, an MCP server and a small desktop app. Windows 10/11.*
 
+> [!NOTE]
+> **100% 바이브코딩입니다 ㅋㅋ** 저는 말만 하고 코드는 AI(Claude 등)가 썼습니다. 이 README도요. 감안하고 써 주세요.
+>
+> *Fully vibe-coded. I talked, AI wrote the code (and this README). Use accordingly.*
+
 ## 들어 있는 것
 
 - **Spectrum MCP** (`crates/`): 창 목록, 화면 읽기, 비밀값을 가린 화면 이미지. 클릭과 타이핑은 따로 켜야 됩니다.
