@@ -267,7 +267,9 @@ fn follow_human_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
             let inside = over_own_window(&app, (cursor.x, cursor.y));
             shared.set_pointer_in_canvas(inside.then_some(rested));
             if last.is_some_and(|(lx, ly)| (lx - x).abs() < 0.5 && (ly - y).abs() < 0.5) {
-                if !inside && still_since.elapsed() >= Duration::from_millis(400) {
+                if still_since.elapsed() >= Duration::from_millis(400)
+                    && !on_own_window(&app, (cursor.x, cursor.y))
+                {
                     rested = Some(Position {
                         space: Space::Screen,
                         x,
@@ -306,6 +308,45 @@ fn over_own_window(app: &tauri::AppHandle, cursor: (f64, f64)) -> bool {
             return false;
         }
         let (Ok(at), Ok(size)) = (w.outer_position(), w.outer_size()) else {
+            return false;
+        };
+        let (x, y) = (cursor.0 - f64::from(at.x), cursor.1 - f64::from(at.y));
+        (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
+    })
+}
+
+/// Whether what is under `cursor` (desktop pixels) is one of Canvas's windows, focused
+/// or not: a person on their way to the message box may rest there before clicking it,
+/// and that is not pointing at anything.
+#[cfg(windows)]
+fn on_own_window(_app: &tauri::AppHandle, cursor: (f64, f64)) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetWindowThreadProcessId, WindowFromPoint,
+    };
+    let at = POINT {
+        x: cursor.0.round() as i32,
+        y: cursor.1.round() as i32,
+    };
+    let mut pid = 0u32;
+    // SAFETY: plain queries; no window or a stale handle leaves `pid` at 0. The webview
+    // inside a window belongs to another process, so the top-level window is asked.
+    unsafe {
+        let root = GetAncestor(WindowFromPoint(at), GA_ROOT);
+        GetWindowThreadProcessId(root, Some(&mut pid));
+    }
+    pid == std::process::id()
+}
+
+/// Which window is on top is not asked here: anywhere within a visible one counts.
+#[cfg(not(windows))]
+fn on_own_window(app: &tauri::AppHandle, cursor: (f64, f64)) -> bool {
+    ["canvas", layer::TOOLS].iter().any(|label| {
+        let Some(w) = app.get_webview_window(label) else {
+            return false;
+        };
+        let (Ok(true), Ok(at), Ok(size)) = (w.is_visible(), w.outer_position(), w.outer_size())
+        else {
             return false;
         };
         let (x, y) = (cursor.0 - f64::from(at.x), cursor.1 - f64::from(at.y));

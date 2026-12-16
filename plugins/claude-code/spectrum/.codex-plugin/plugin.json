@@ -1,6 +1,6 @@
 {
   "name": "spectrum",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "See the windows on your screen and get answers drawn on top of them. Windows only.",
   "license": "AGPL-3.0-only",
   "skills": "./skills/",
