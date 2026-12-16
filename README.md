@@ -2,7 +2,9 @@
 
 AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입니다. Claude Code 플러그인으로 씁니다. Windows 10/11.
 
-> "메모장에서 글자 크기 어디서 바꿔? 화면에 그려서 알려줘"
+![Claude에게 "이 사진 PDF로 저장하려면 어떻게 해?"라고 묻자, 사진 편집기 창 위에 누를 순서대로 세 군데가 표시되는 모습](docs/demo.png)
+
+<sub>데모 창에 실제로 물어본 결과입니다. 답을 기다리는 30초 남짓은 잘랐습니다.</sub>
 
 *Spectrum lets an AI see the windows on your screen and explain things by drawing on top of them. It runs as a Claude Code plugin, an MCP server and a small desktop app. Windows 10/11.*
 
