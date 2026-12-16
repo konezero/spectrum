@@ -105,6 +105,12 @@ pub struct Shared {
     desktop_messages: Mutex<BTreeSet<u64>>,
     /// The captured image the canvas window shows under the drawing, if any.
     board: Mutex<Option<Board>>,
+    /// The picture last given to the canvas window to draw on, as it was given: masked.
+    /// It is what the person sees while the board shows it, whatever the window does since.
+    picture: Mutex<Option<crate::picture::Picture>>,
+    /// While the person's cursor is over Canvas's own windows: where it last rested
+    /// outside them, if anywhere. `None` while it is elsewhere.
+    pointer_in_canvas: Mutex<Option<Option<Position>>>,
     /// Set while the drawing layer lies over the observed window (see `layer`).
     over: Mutex<Option<Over>>,
 }
@@ -156,6 +162,8 @@ impl Shared {
             interactions: Mutex::new(spectrum_runtime::Interactions::default()),
             desktop_messages: Mutex::new(BTreeSet::new()),
             board: Mutex::new(None),
+            picture: Mutex::new(None),
+            pointer_in_canvas: Mutex::new(None),
             over: Mutex::new(None),
         })
     }
@@ -170,7 +178,60 @@ impl Shared {
                 .unwrap_or_else(|| "the image could not be taken".into())
         })?;
         let png = spectrum_photon::encode_png(&checked.image).map_err(|e| e.to_string())?;
+        self.set_picture(Some(crate::picture::Picture {
+            image: checked.image,
+            masking: checked.masking,
+            painted: checked.painted,
+            unverified_past: checked.unverified_past,
+        }));
         Ok(format!("data:image/png;base64,{}", outgoing::base64(&png)))
+    }
+
+    pub fn set_picture(&self, picture: Option<crate::picture::Picture>) {
+        *self.picture.lock().unwrap_or_else(|e| e.into_inner()) = picture;
+    }
+
+    /// The picture the board shows, with what is drawn on it, and how many canvas units
+    /// wide and high it is shown. `None` while the board shows no picture.
+    pub fn board_picture(&self) -> Option<(crate::picture::Picture, (f64, f64))> {
+        let board = (*self.board())?;
+        let held = self.picture.lock().unwrap_or_else(|e| e.into_inner());
+        let mut picture = held
+            .as_ref()
+            .filter(|p| (p.image.region.width, p.image.region.height) == board.image)?
+            .clone();
+        drop(held);
+        let scale = f64::from(board.image.0) / board.width;
+        crate::picture::draw(
+            &mut picture.image,
+            self.workspace().scene().objects(),
+            scale,
+        );
+        Some((picture, (board.width, board.height)))
+    }
+
+    /// Told by the pointer thread: the cursor is over Canvas's own windows (with where it
+    /// last rested outside them), or it is not.
+    pub fn set_pointer_in_canvas(&self, inside: Option<Option<Position>>) {
+        *self
+            .pointer_in_canvas
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = inside;
+    }
+
+    /// What the person is pointing at as they send a message. Their cursor is on the
+    /// message box by then: over Canvas, it is where they rested before coming, and
+    /// nowhere while they talk about the picture on the board.
+    fn pointed_at(&self, current: Option<Position>) -> Option<Position> {
+        let inside = *self
+            .pointer_in_canvas
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match inside {
+            None => current,
+            Some(_) if self.board().is_some() => None,
+            Some(rested) => rested,
+        }
     }
 
     fn board(&self) -> MutexGuard<'_, Option<Board>> {
@@ -288,12 +349,17 @@ impl Shared {
             ));
         }
         let board = (*self.board())?;
+        let scale = f64::from(board.image.0) / board.width;
+        let marks =
+            crate::picture::describe(self.workspace().scene().objects(), scale, board.image)
+                .map_or_else(String::new, |d| format!("; {d}"));
         let person = board.person.map_or_else(String::new, |(x, y)| {
             format!(" and the person points at ({x:.0}, {y:.0}) on it")
         });
         Some(format!(
-            "the board shows a {:.0}x{:.0} picture of the window with {drawn} drawn objects{person}",
-            board.width, board.height
+            "the board shows a {:.0}x{:.0} picture of the window with {drawn} drawn objects{person}{marks}. \
+             canvas_image without a frame gives this {}x{} picture with the drawings on it",
+            board.width, board.height, board.image.0, board.image.1
         ))
     }
 
@@ -869,12 +935,11 @@ impl Shared {
         // person saw, even if the screen changes before the answer comes.
         let observation = self.observer().and_then(|o| o.newest());
         let now = self.now();
+        let current = self.workspace().pointer(Author::Human);
+        let at = self.pointed_at(current);
         let mut ws = self.workspace();
         let selection = Selection {
-            positions: ws
-                .pointer(Author::Human)
-                .map(|p| vec![(now, p)])
-                .unwrap_or_default(),
+            positions: at.map(|p| vec![(now, p)]).unwrap_or_default(),
             observation,
         };
         let revision = ws
@@ -944,11 +1009,42 @@ impl Shared {
             self.workspace().edit_scene(author, base, &ops, now)
         };
         let a = applied.map_err(|e| canvas_error_json(&e))?;
-        Ok(json!({
+        let mut reply = json!({
             "revision": a.revision,
             "created": a.created.iter().map(|o| o.0).collect::<Vec<_>>(),
             "objects": a.touched.iter().map(|o| o.0).collect::<Vec<_>>(),
-        }))
+        });
+        if author == Author::Assistant
+            && let Some(warning) = self.outside_warning(&a.touched)
+        {
+            reply["warning"] = json!(warning);
+        }
+        Ok(reply)
+    }
+
+    /// Says which of `touched` lie wholly outside what the drawing area shows.
+    fn outside_warning(&self, touched: &[canvas_core::scene::ObjectId]) -> Option<String> {
+        let (width, height) = self
+            .over_size()
+            .or_else(|| (*self.board()).map(|b| (b.width, b.height)))?;
+        let ws = self.workspace();
+        let outside: Vec<String> = ws
+            .scene()
+            .objects()
+            .iter()
+            .filter(|o| touched.contains(&o.id))
+            .filter(|o| {
+                crate::picture::bounds(o)
+                    .is_some_and(|(l, t, r, b)| r < 0.0 || b < 0.0 || l > width || t > height)
+            })
+            .map(|o| o.id.0.to_string())
+            .collect();
+        (!outside.is_empty()).then(|| {
+            format!(
+                "the person cannot see object {}: outside the {width:.0}x{height:.0} drawing area",
+                outside.join(", ")
+            )
+        })
     }
 
     /// Saves the current scene revision to the file the person chose.
@@ -1474,6 +1570,26 @@ fn checked_image(shared: &Shared, query: &str) -> Result<Checked, Reply> {
     })
 }
 
+/// The board's picture, or the `region=` of it, as an image that may be given.
+fn picture_part(picture: crate::picture::Picture, query: &str) -> Result<Checked, Reply> {
+    let image = match query_region(query)? {
+        None => picture.image,
+        Some(r) => {
+            redact::check_region(&picture.image, r).map_err(|e| spectrum_error(&e))?;
+            redact::crop(&picture.image, r).map_err(|e| spectrum_error(&e))?
+        }
+    };
+    Ok(Checked {
+        image,
+        painted_in_part: picture.painted > 0,
+        masking: picture.masking,
+        painted: picture.painted,
+        unverified_past: picture.unverified_past,
+        past_changed: Value::Null,
+        overlay_in_frame: false,
+    })
+}
+
 /// The smallest an image can be asked for, in percent of its size.
 const SMALLEST_SCALE: u32 = 10;
 
@@ -1485,9 +1601,22 @@ fn image(shared: &Shared, query: &str) -> Reply {
         Some(Ok(s)) if (SMALLEST_SCALE..=100).contains(&s) => s,
         Some(_) => return error(400, "invalid_argument", "scale must be 10 to 100 (percent)"),
     };
-    let checked = match checked_image(shared, query) {
-        Ok(c) => c,
-        Err(reply) => return reply,
+    // While the board shows a picture, that is what the person means by the window; a
+    // frame asked for by id is still that frame.
+    let board = match query_value(query, "frame") {
+        None => shared.board_picture(),
+        Some(_) => None,
+    };
+    let from_board = board.is_some();
+    let checked = match board {
+        Some((picture, _)) => match picture_part(picture, query) {
+            Ok(c) => c,
+            Err(reply) => return reply,
+        },
+        None => match checked_image(shared, query) {
+            Ok(c) => c,
+            Err(reply) => return reply,
+        },
     };
     let (source, area) = (checked.image.source, checked.image.region);
     // Made smaller only after masking, so that what was painted stays painted.
@@ -1507,6 +1636,9 @@ fn image(shared: &Shared, query: &str) -> Reply {
                 ("X-Unverified-Past", checked.unverified_past.to_string()),
                 ("X-Past-Changed", checked.past_changed.to_string()),
             ];
+            if from_board {
+                headers.push(("X-Picture", "board".to_owned()));
+            }
             if scale < 100 {
                 // What the smaller image shows, to turn its positions back.
                 headers.push(("X-Scale", scale.to_string()));
@@ -1658,6 +1790,16 @@ pub fn route(shared: &Shared, method: &str, target: &str, body: &[u8]) -> Reply 
                 None | Some("screen") => (Space::Screen, x, y),
                 Some("board") => (Space::Blank, x, y),
                 // Pixels of an image of the observed window, as `/v1/image` gives it.
+                Some("window") if shared.board_picture().is_some() => {
+                    match shared.board_picture() {
+                        Some((p, (w, h))) => (
+                            Space::Blank,
+                            x * w / f64::from(p.image.region.width),
+                            y * h / f64::from(p.image.region.height),
+                        ),
+                        None => return error(409, "no_surface", "the picture was taken away"),
+                    }
+                }
                 Some("window") => {
                     let shown = shared.observer().map(|o| o.status_json());
                     let at = shown.as_ref().and_then(|s| {
@@ -2203,6 +2345,156 @@ mod tests {
         assert_eq!(scene["revision"], 3);
         assert_eq!(scene["objects"][1]["text"], "worker");
         assert_eq!(scene["objects"].as_array().unwrap().len(), 2);
+    }
+
+    /// A board showing a 1142x841 picture at 868x639, as in the report this came from.
+    fn with_picture() -> Arc<Shared> {
+        let shared = Shared::new();
+        shared.set_picture(Some(crate::picture::Picture {
+            image: Image {
+                source: spectrum_contracts::FrameMeta {
+                    id: spectrum_contracts::FrameId(7),
+                    surface: spectrum_contracts::SurfaceId(1),
+                    generation: spectrum_contracts::Generation(1),
+                    captured_at: spectrum_contracts::MonotonicNanos(0),
+                    time_source: spectrum_contracts::TimeSource::Capture,
+                },
+                region: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1142,
+                    height: 841,
+                },
+                format: spectrum_contracts::PixelFormat::Rgba8,
+                pixels: vec![0; 1142 * 841 * 4],
+            },
+            masking: "on",
+            painted: 0,
+            unverified_past: false,
+        }));
+        shared.set_board(Some(Board {
+            width: 868.0,
+            height: 639.0,
+            image: (1142, 841),
+            person: None,
+        }));
+        shared
+    }
+
+    fn circled(shared: &Shared) {
+        let stroke = json!({"base": 0, "ops": [{"op": "create", "kind": "stroke",
+            "geometry": {"points": [[10, 420], [210, 420], [210, 590], [10, 590], [10, 420]]},
+            "style": {"stroke": "#ef4444", "width": 3}}]});
+        shared.change_scene(Author::Human, &stroke, false).unwrap();
+    }
+
+    #[test]
+    fn the_model_is_given_the_picture_the_person_sees_with_their_drawing_on_it() {
+        let shared = with_picture();
+        circled(&shared);
+        let (picture, shown) = shared.board_picture().unwrap();
+        assert_eq!(shown, (868.0, 639.0));
+        // The top of the circle: (110, 420) on the board is (145, 553) in the picture.
+        let at = (553 * 1142 + 145) * 4;
+        assert_eq!(picture.image.pixels[at..at + 4], [0xef, 0x44, 0x44, 255]);
+        // Nothing is observed here: the image can only have come from the board.
+        let reply = route(&shared, "GET", "/v1/image", b"");
+        assert_eq!(reply.status, 200);
+        assert!(reply.headers.contains(&("X-Picture", "board".to_owned())));
+        let part = route(&shared, "GET", "/v1/image?region=0,500,300,300", b"");
+        assert_eq!(part.status, 200);
+        // A frame asked for by id is that frame, never the picture.
+        assert_ne!(route(&shared, "GET", "/v1/image?frame=7", b"").status, 200);
+        // With the board put away, there is no picture to give.
+        shared.set_board(None);
+        assert_ne!(route(&shared, "GET", "/v1/image", b"").status, 200);
+    }
+
+    #[test]
+    fn a_picture_that_was_dropped_or_is_not_the_one_shown_is_not_given() {
+        let shared = with_picture();
+        shared.set_board(Some(Board {
+            width: 400.0,
+            height: 300.0,
+            image: (800, 600),
+            person: None,
+        }));
+        assert!(shared.board_picture().is_none());
+        let shared = with_picture();
+        shared.set_picture(None);
+        assert!(shared.board_picture().is_none());
+    }
+
+    #[test]
+    fn pointing_in_the_pictures_pixels_lands_on_the_picture() {
+        let shared = with_picture();
+        let body = json!({"x": 571.0, "y": 420.5, "on": "window"}).to_string();
+        let reply = route(&shared, "POST", "/v1/pointer", body.as_bytes());
+        assert_eq!(reply.status, 200);
+        let at = shared.board_json()["assistant_pointer"].clone();
+        assert_eq!(at, json!({"x": 434.0, "y": 320.0}));
+    }
+
+    #[test]
+    fn a_message_about_a_picture_says_where_the_person_drew() {
+        let shared = with_picture();
+        circled(&shared);
+        let note = shared.board_note().unwrap();
+        assert!(
+            note.contains("a #ef4444 stroke covering (13, 553) to (276, 776)"),
+            "{note}"
+        );
+        assert!(note.contains("canvas_image without a frame"), "{note}");
+    }
+
+    #[test]
+    fn a_message_is_not_about_the_message_box() {
+        let shared = Shared::new();
+        let screen = |x, y| Position {
+            space: Space::Screen,
+            x,
+            y,
+        };
+        let sent = |shared: &Shared| {
+            let (_, selection) = shared.post_human("this one", false).unwrap();
+            selection.positions.first().map(|(_, p)| (p.x, p.y))
+        };
+        let now = shared.now();
+        shared
+            .workspace()
+            .move_pointer(Author::Human, screen(1748.0, 969.0), now)
+            .unwrap();
+        assert_eq!(sent(&shared), Some((1748.0, 969.0)));
+        // Over Canvas: where they rested before they came.
+        shared.set_pointer_in_canvas(Some(Some(screen(300.0, 700.0))));
+        assert_eq!(sent(&shared), Some((300.0, 700.0)));
+        shared.set_pointer_in_canvas(Some(None));
+        assert_eq!(sent(&shared), None);
+        // Over Canvas with a picture up, the talk is about the picture.
+        let shared = with_picture();
+        let now = shared.now();
+        shared
+            .workspace()
+            .move_pointer(Author::Human, screen(1748.0, 969.0), now)
+            .unwrap();
+        shared.set_pointer_in_canvas(Some(Some(screen(300.0, 700.0))));
+        assert_eq!(sent(&shared), None);
+    }
+
+    #[test]
+    fn the_model_is_told_when_it_drew_where_nobody_can_see() {
+        let shared = with_picture();
+        let off = json!({"base": 0, "ops": [{"op": "create", "kind": "rect",
+            "geometry": {"x": 799, "y": 770, "width": 10, "height": 10}}]});
+        let reply = shared.change_scene(Author::Assistant, &off, false).unwrap();
+        assert_eq!(
+            reply["warning"],
+            "the person cannot see object 1: outside the 868x639 drawing area"
+        );
+        let on = json!({"base": 1, "ops": [{"op": "create", "kind": "rect",
+            "geometry": {"x": 8, "y": 35, "width": 96, "height": 30}}]});
+        let reply = shared.change_scene(Author::Assistant, &on, false).unwrap();
+        assert!(reply.get("warning").is_none());
     }
 
     #[test]

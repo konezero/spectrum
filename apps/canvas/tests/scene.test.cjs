@@ -129,3 +129,15 @@ test("clearing deletes connectors first, in changes the scene takes", () => {
   const many = { objects: Array.from({ length: 300 }, (_, i) => ({ id: i + 1, kind: "rect" })) };
   assert.deepEqual(S.clearOps(many).map(c => c.length), [256, 44]);
 });
+
+test("text that would run off the drawing area is moved in", () => {
+  const { shiftInto } = require("../ui/scene.js");
+  const assert = require("node:assert");
+  assert.strictEqual(shiftInto(100, 50, 868), 0);
+  assert.strictEqual(shiftInto(780, 200, 868), -112);
+  assert.strictEqual(shiftInto(-30, 100, 868), 30);
+  // Wider than the area: its start stays readable.
+  assert.strictEqual(shiftInto(20, 1000, 868), -20);
+  // Outside altogether: left where it is.
+  assert.strictEqual(shiftInto(900, 100, 868), 0);
+});

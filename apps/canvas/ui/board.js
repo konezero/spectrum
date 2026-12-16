@@ -69,8 +69,21 @@
         items.push(g);
       }
       objects.replaceChildren(...items);
+      keepTextInside();
       if (selected !== null && !scene.objects.some(o => o.id === selected)) selected = null;
       showSelection();
+    }
+
+    // A text or a label that would run off the drawing area is moved in far enough to
+    // be read whole. Only how it is shown changes, not the object.
+    function keepTextInside() {
+      const view = svg.viewBox.baseVal;
+      if (!view || !view.width) return;
+      for (const text of objects.querySelectorAll("text")) {
+        const b = text.getBBox();
+        const dx = D.shiftInto(b.x, b.width, view.width);
+        if (dx) text.setAttribute("transform", "translate(" + dx + " 0)");
+      }
     }
 
     async function load() {

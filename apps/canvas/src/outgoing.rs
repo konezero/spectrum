@@ -291,6 +291,11 @@ pub fn context(shared: &Shared, selection: &Selection) -> (String, Option<&'stat
             }
         }
     }
+    if let Some(board) = shared.board_note() {
+        note.push_str(&format!(
+            " On Canvas, {board}. `look` at scope window shows that picture."
+        ));
+    }
     note.push_str(" No image is attached; call `look` to see a region.");
     if matches!(v.observer.target, Target::Window { .. }) {
         note.push_str(" The rest of the screen is seen only with `look` at scope screen, which the person must allow.");
@@ -529,17 +534,28 @@ pub fn run_tool(
             let (Some(x), Some(y)) = (args["x"].as_f64(), args["y"].as_f64()) else {
                 return ToolResult::text("error: x and y must be numbers");
             };
-            let (w, h) = v.size;
+            let board = shared.board_picture();
+            let (w, h) = board.as_ref().map_or(v.size, |(p, _)| {
+                (p.image.region.width, p.image.region.height)
+            });
             if !(0.0..=f64::from(w)).contains(&x) || !(0.0..=f64::from(h)).contains(&y) {
                 return ToolResult::text(format!("error: outside the {w}x{h} pixels observed"));
             }
-            let Some((ox, oy)) = v.origin else {
-                return ToolResult::text("error: the window has closed");
-            };
-            let position = Position {
-                space: Space::Screen,
-                x: f64::from(ox) + x,
-                y: f64::from(oy) + y,
+            let position = if let Some((_, (bw, bh))) = board {
+                Position {
+                    space: Space::Blank,
+                    x: x * bw / f64::from(w),
+                    y: y * bh / f64::from(h),
+                }
+            } else {
+                let Some((ox, oy)) = v.origin else {
+                    return ToolResult::text("error: the window has closed");
+                };
+                Position {
+                    space: Space::Screen,
+                    x: f64::from(ox) + x,
+                    y: f64::from(oy) + y,
+                }
             };
             done(
                 shared
@@ -578,13 +594,22 @@ fn clamp_region(args: &Value, (w, h): (u32, u32)) -> Option<Rect> {
 fn look(shared: &Shared, channel: &'static str, args: &Value, v: &View) -> ToolResult {
     let observing_screen = v.observer.target == Target::Screen;
     let screen = args["scope"] == "screen" && !observing_screen;
+    // While the board shows a picture, a look at the window is a look at that picture,
+    // with what is drawn on it.
+    let board = if screen || observing_screen {
+        None
+    } else {
+        shared.board_picture().map(|(p, _)| p)
+    };
     let bounds = if screen {
         match shared.screen_size() {
             Some(size) => size,
             None => return ToolResult::text("error: the screen size is not known"),
         }
     } else {
-        v.size
+        board
+            .as_ref()
+            .map_or(v.size, |p| (p.image.region.width, p.image.region.height))
     };
     let Some(region) = clamp_region(args, bounds) else {
         return ToolResult::text("error: x, y, width and height must be numbers");
@@ -595,7 +620,9 @@ fn look(shared: &Shared, channel: &'static str, args: &Value, v: &View) -> ToolR
     // Keep historical-frame checks, image masking, and the review record on the same
     // settings snapshot for this approved look.
     let privacy = LookPrivacy::snapshot(shared);
-    let whole = if screen {
+    let whole = if let Some(p) = &board {
+        Ok(p.image.clone())
+    } else if screen {
         crate::observe::screen_image(None)
     } else {
         v.observer
@@ -607,7 +634,7 @@ fn look(shared: &Shared, channel: &'static str, args: &Value, v: &View) -> ToolR
         Err(e) => return ToolResult::text(format!("error: {e}")),
     };
     // The pinned frame may be an older one (see `past`); a screen image is of now.
-    let past = if screen {
+    let past = if screen || board.is_some() {
         past::Past::default()
     } else {
         match past::check(

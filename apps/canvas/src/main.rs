@@ -60,6 +60,7 @@ mod observe;
 mod outgoing;
 mod partner;
 mod past;
+mod picture;
 mod provider;
 mod realtime;
 use spectrum_horizon::targets;
@@ -250,6 +251,8 @@ fn notify(app: &tauri::AppHandle, shared: &Shared) {
 fn follow_human_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         let mut last: Option<(f64, f64)> = None;
+        let mut still_since = std::time::Instant::now();
+        let mut rested: Option<Position> = None;
         loop {
             std::thread::sleep(Duration::from_millis(33));
             let (Ok(cursor), Ok(Some(monitor))) = (app.cursor_position(), app.primary_monitor())
@@ -261,9 +264,19 @@ fn follow_human_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
                 cursor.x - f64::from(origin.x),
                 cursor.y - f64::from(origin.y),
             );
+            let inside = over_own_window(&app, (cursor.x, cursor.y));
+            shared.set_pointer_in_canvas(inside.then_some(rested));
             if last.is_some_and(|(lx, ly)| (lx - x).abs() < 0.5 && (ly - y).abs() < 0.5) {
+                if !inside && still_since.elapsed() >= Duration::from_millis(400) {
+                    rested = Some(Position {
+                        space: Space::Screen,
+                        x,
+                        y,
+                    });
+                }
                 continue;
             }
+            still_since = std::time::Instant::now();
             last = Some((x, y));
             let now = shared.now();
             let moved = shared.workspace().move_pointer(
@@ -282,10 +295,29 @@ fn follow_human_pointer(app: tauri::AppHandle, shared: Arc<Shared>) {
     });
 }
 
+/// Whether `cursor` (desktop pixels) is over the chat or the tool window while that
+/// window has the focus, which it has by the time a message is sent from it.
+fn over_own_window(app: &tauri::AppHandle, cursor: (f64, f64)) -> bool {
+    ["canvas", layer::TOOLS].iter().any(|label| {
+        let Some(w) = app.get_webview_window(label) else {
+            return false;
+        };
+        if !w.is_focused().unwrap_or(false) || !w.is_visible().unwrap_or(false) {
+            return false;
+        }
+        let (Ok(at), Ok(size)) = (w.outer_position(), w.outer_size()) else {
+            return false;
+        };
+        let (x, y) = (cursor.0 - f64::from(at.x), cursor.1 - f64::from(at.y));
+        (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
+    })
+}
+
 /// The person's masking toggle. Only the canvas window can change it.
 #[tauri::command]
 fn set_masking(on: bool, shared: tauri::State<'_, Arc<Shared>>) {
     shared.set_masking(on);
+    shared.set_picture(None);
 }
 
 /// The person's setting for older frames that cannot be verified (see `past`). Only the
@@ -299,6 +331,7 @@ fn set_unverified_past(on: bool, shared: tauri::State<'_, Arc<Shared>>) {
 #[tauri::command]
 fn forget_past(shared: tauri::State<'_, Arc<Shared>>) {
     shared.forget_past();
+    shared.set_picture(None);
 }
 
 /// What was sent to the provider, with the masked originals for the person's eyes:
@@ -338,13 +371,17 @@ fn answer_look(id: u64, allow: bool, shared: tauri::State<'_, Arc<Shared>>) {
 
 /// The windows the person can designate, for the canvas window's picker.
 #[tauri::command]
-fn list_windows() -> Result<serde_json::Value, String> {
+fn list_windows(shared: tauri::State<'_, Arc<Shared>>) -> Result<serde_json::Value, String> {
+    let observed = shared.observer().and_then(|o| match &o.target {
+        observe::Target::Window { id, .. } => Some(*id),
+        observe::Target::Screen => None,
+    });
     Ok(targets::list()?
         .into_iter()
         .map(|w| {
             serde_json::json!({
                 "id": w.id, "title": w.title, "process": w.process, "pid": w.pid,
-                "blocked": w.blocked,
+                "blocked": w.blocked, "observed": Some(w.id) == observed,
             })
         })
         .collect())
@@ -406,6 +443,14 @@ fn set_board(
             image: (w, h),
             person: None,
         }));
+    }
+}
+
+/// The person took the picture away: it is not kept.
+#[tauri::command]
+fn drop_picture(window: tauri::WebviewWindow, shared: tauri::State<'_, Arc<Shared>>) {
+    if window.label() == "canvas" {
+        shared.set_picture(None);
     }
 }
 
@@ -942,6 +987,7 @@ fn main() {
             capture_base,
             set_board,
             board_point,
+            drop_picture,
             fold_sketch,
             layer_on,
             layer_state,

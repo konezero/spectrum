@@ -323,9 +323,11 @@
   async function fillPicker() {
     let list = [];
     try { list = await invoke("list_windows"); } catch (err) { list = []; }
-    const current = picker.value;
+    // What is observed, however it was chosen: here, or when Canvas was started.
+    let current = "";
     picker.replaceChildren(new Option(t("(none)"), ""));
     for (const w of list) {
+      if (w.observed) current = String(w.id);
       // The process id tells apart windows with the same title.
       const owner = w.process + (w.pid ? " " + w.pid : "");
       const o = new Option(w.title + " — " + owner + (w.blocked ? " " + t("(blocked)") : ""), String(w.id));
@@ -335,6 +337,7 @@
     picker.value = current;
   }
   picker.addEventListener("focus", fillPicker);
+  listen("layer-changed", fillPicker);
   picker.addEventListener("change", async () => {
     try {
       await invoke("observe_window", { id: picker.value ? Number(picker.value) : null });
@@ -755,7 +758,10 @@
       say(t("No picture: {why}. Choose a window at the top first.", { why: t(String(err)) }));
     }
   });
-  document.getElementById("base-clear").addEventListener("click", () => showBase(null));
+  document.getElementById("base-clear").addEventListener("click", () => {
+    showBase(null);
+    invoke("drop_picture");
+  });
   // What was captured earlier goes with the rest of the past.
   document.getElementById("forget-past").addEventListener("click", () => showBase(null));
   document.getElementById("masking").addEventListener("change", () => showBase(null));

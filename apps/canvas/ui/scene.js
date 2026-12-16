@@ -50,6 +50,14 @@
   // One description per object, bottom first: { id, tag, attrs, lines } where lines is
   // the text to show (a label or a text object's text) split into lines. An object of
   // an unknown kind, or a connector whose end is missing, is described as nothing.
+  // How far to move something `width` wide at `x` so that it lies within 0..`limit`,
+  // or as much of it as fits. What lies outside altogether stays where it is.
+  function shiftInto(x, width, limit) {
+    if (x > limit || x + width < 0) return 0;
+    if (x + width > limit) return -Math.min(x + width - limit, Math.max(0, x));
+    return x < 0 ? Math.min(-x, Math.max(0, limit - x - width)) : 0;
+  }
+
   function describe(scene) {
     const byId = new Map(scene.objects.map(o => [o.id, o]));
     const out = [];
@@ -192,7 +200,7 @@
     };
   }
 
-  const api = { PEN_COLORS, pen, MIN_SIZE, boxFrom, anchor, describe, createOp, connectOp, moveOp, deleteOps, clearOps,
+  const api = { PEN_COLORS, pen, MIN_SIZE, boxFrom, anchor, shiftInto, describe, createOp, connectOp, moveOp, deleteOps, clearOps,
                 refusal,
                 singleFlight };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

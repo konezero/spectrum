@@ -22,7 +22,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "canvas_image",
-            "Read an image from the running Canvas observation, subject to its own masking and historical-frame policy; this is separate from Spectrum's observation session",
+            "Read an image from the running Canvas observation, subject to its own masking and historical-frame policy; this is separate from Spectrum's observation session. While Canvas's drawing area shows a picture of the window, a call without frame returns that picture with the drawings on it (picture: \"board\"), and canvas_point with on \"window\" takes its pixels",
             json!({"frame":{"type":"integer","minimum":1},"region":{"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4},"scale":{"type":"integer","minimum":10,"maximum":100}}),
             &[],
             true,
@@ -433,7 +433,9 @@ pub fn call(name: &str, args: &Value) -> Result<Vec<Value>, String> {
         let past_changed = response
             .header("x-past-changed")
             .and_then(|value| serde_json::from_str::<Value>(value).ok());
-        let metadata = json!({"source":"canvas_observation","width":width,"height":height,"frame":number("x-frame-id"),"generation":number("x-frame-generation"),"captured_at_ns":number("x-captured-at-ns"),"masking":response.header("x-masking"),"painted":number("x-painted"),"unverified_past":boolean("x-unverified-past"),"past_changed":past_changed,"overlay_in_frame":boolean("x-overlay-in-frame"),"scale":number("x-scale"),"requested_region":args.get("region"),"window_region":window_region,"filmstrip":filmstrip});
+        // "board": the picture the person sees on Canvas's drawing area, with their drawings.
+        let picture = response.header("x-picture");
+        let metadata = json!({"source":"canvas_observation","picture":picture,"width":width,"height":height,"frame":number("x-frame-id"),"generation":number("x-frame-generation"),"captured_at_ns":number("x-captured-at-ns"),"masking":response.header("x-masking"),"painted":number("x-painted"),"unverified_past":boolean("x-unverified-past"),"past_changed":past_changed,"overlay_in_frame":boolean("x-overlay-in-frame"),"scale":number("x-scale"),"requested_region":args.get("region"),"window_region":window_region,"filmstrip":filmstrip});
         return Ok(vec![
             json!({"type":"text","text":metadata.to_string()}),
             json!({"type":"image","mimeType":"image/png","data":base64(&response.body)}),
