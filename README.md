@@ -14,7 +14,14 @@ AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입�
 
 ## 설치
 
-아직 미리 빌드한 파일은 없습니다. [Rust](https://rustup.rs), WebView2(Windows 11에는 기본 포함), [Claude Code](https://claude.com/claude-code)가 있으면:
+아직 미리 빌드한 파일은 없어서 직접 빌드합니다. 필요한 것:
+
+- [Git](https://git-scm.com/download/win)
+- [Rust](https://rustup.rs)와 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)의 "C++를 사용한 데스크톱 개발"
+- WebView2 (Windows 11에는 기본 포함)
+- [Claude Code](https://claude.com/claude-code)
+
+있으면 세 줄입니다. 빌드는 몇 분 걸립니다.
 
 ```powershell
 git clone https://github.com/konezero/spectrum
