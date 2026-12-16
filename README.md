@@ -16,14 +16,25 @@ AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입�
 
 ## 설치
 
-아직 미리 빌드한 파일은 없어서 직접 빌드합니다. 필요한 것:
+Windows 10/11과 [Claude Code](https://claude.com/claude-code)가 있으면 됩니다. Claude Code에서 두 줄:
 
-- [Git](https://git-scm.com/download/win)
-- [Rust](https://rustup.rs)와 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)의 "C++를 사용한 데스크톱 개발"
-- WebView2 (Windows 11에는 기본 포함)
-- [Claude Code](https://claude.com/claude-code)
+```
+/plugin marketplace add konezero/spectrum
+```
 
-있으면 세 줄입니다. 빌드는 몇 분 걸립니다.
+```
+/plugin install spectrum@konezero
+```
+
+새 세션을 열고 "○○ 어디서 해? 화면에 그려서 알려줘"라고 말해 보세요. 처음 한 번, 프로그램 두 개(약 21MB)를 이 저장소의 [Releases](https://github.com/konezero/spectrum/releases)에서 받아 해시를 확인합니다. 첫 세션에 도구가 안 보이면 받는 중이니 세션을 한 번 더 여세요.
+
+- 클릭·타이핑을 허용하려면 `/plugin`에서 spectrum의 `Let Claude click and type`을 켭니다. 기본은 꺼져 있습니다.
+- 지우기: `/plugin uninstall spectrum@konezero`
+- 프로그램에는 아직 코드 서명이 없습니다.
+
+### 소스에서 빌드
+
+Git, [Rust](https://rustup.rs), [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)의 "C++를 사용한 데스크톱 개발"이 필요합니다.
 
 ```powershell
 git clone https://github.com/konezero/spectrum
@@ -36,10 +47,6 @@ cd spectrum
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-claude-plugin.ps1 -Build -Install
 ```
-
-Claude Code 새 세션을 열면 됩니다. 클릭·타이핑을 허용하려면 `/plugin`에서 spectrum의 `Let Claude click and type`을 켜세요.
-
-지우기: `claude plugin uninstall spectrum@universe-spectrum-local`
 
 ## 알아 두세요
 

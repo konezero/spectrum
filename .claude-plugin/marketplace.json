@@ -1,0 +1,11 @@
+{
+  "name": "konezero",
+  "owner": { "name": "konezero" },
+  "plugins": [
+    {
+      "name": "spectrum",
+      "source": "./plugins/claude-code/spectrum",
+      "description": "See your screen and get answers drawn on it. Windows only."
+    }
+  ]
+}

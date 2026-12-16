@@ -1,0 +1,8 @@
+{
+  "tag": "v0.1.0",
+  "base": "https://github.com/konezero/spectrum/releases/download",
+  "files": {
+    "spectrum.exe": "4FFE7F36F14A48F7BD12DB402EAE4411FF6A6F5A6D21347A4041F54827CF3684",
+    "spectrum-canvas.exe": "ECADC6C6704E3F1B650E8A52924B7BB596BE6871EEAA7E338B2EB362FF491080"
+  }
+}
