@@ -53,6 +53,7 @@ codex plugin marketplace add konezero/spectrum
 codex plugin add spectrum@konezero
 ```
 
+- 첫 세션은 프로그램을 받는 동안이라 도구가 안 보입니다. 세션을 한 번 더 여세요.
 - Codex는 그리기 전에 도구를 써도 되는지 물어봅니다. 허용하면 됩니다.
 - Codex에서는 클릭·타이핑이 꺼진 채로 동작합니다.
 - 지우기: `codex plugin remove spectrum@konezero`
