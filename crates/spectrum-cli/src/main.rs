@@ -10,6 +10,7 @@ mod input_lock;
 mod input_worker;
 mod interaction_batch;
 mod mcp;
+mod tool_domains;
 mod wait_response;
 
 fn main() -> ExitCode {

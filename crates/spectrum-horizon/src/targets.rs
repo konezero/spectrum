@@ -1,8 +1,8 @@
 //! The windows the person can designate for observation, and where they are on
 //! the screen. Canvas uses these same platform operations.
 //!
-//! - Windows: visible, uncloaked top-level windows with a title, not tool windows. The
-//!   bounds are the visible frame (DWM extended frame bounds), which is what window
+//! - Windows: visible, uncloaked top-level windows with a title, not tool windows, and
+//!   the foreground window even where `EnumWindows` leaves it out. The bounds are the visible frame (DWM extended frame bounds), which is what window
 //!   capture records.
 //! - X11: the window manager's client list, or without one the mapped children of the
 //!   root window, with `_NET_WM_NAME` or `WM_NAME` as the title.
@@ -236,9 +236,9 @@ mod platform {
         QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowRect,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-        IsWindowVisible, WS_EX_TOOLWINDOW,
+        EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow,
+        GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
     };
     use windows::core::{BOOL, PWSTR};
 
@@ -408,6 +408,26 @@ mod platform {
         BOOL(1)
     }
 
+    /// The top-level windows, front first as far as `EnumWindows` says, plus the
+    /// foreground window when it is missing: Windows moves a UWP frame that goes
+    /// fullscreen to a band that `EnumWindows` does not report, while the window stays
+    /// the same, visible and in front.
+    fn top_level_windows() -> windows::core::Result<Vec<HWND>> {
+        let mut found: Vec<HWND> = Vec::new();
+        // SAFETY: the callback only pushes into `found`, which outlives the call.
+        unsafe { EnumWindows(Some(collect), LPARAM(&raw mut found as isize)) }?;
+        // SAFETY: plain window queries.
+        let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+        add_front(&mut found, front);
+        Ok(found)
+    }
+
+    fn add_front(found: &mut Vec<HWND>, front: HWND) {
+        if !front.is_invalid() && !found.contains(&front) {
+            found.insert(0, front);
+        }
+    }
+
     pub fn list() -> Result<Vec<WindowInfo>, String> {
         collect_windows(false)
     }
@@ -458,10 +478,7 @@ mod platform {
     pub fn list_for_redaction() -> Result<Vec<WindowInfo>, String> {
         // DWM bounds are physical; GetWindowRect fallback must use the same space.
         let _dpi = crate::windows_dpi::PhysicalDpi::enter().map_err(str::to_owned)?;
-        let mut found: Vec<HWND> = Vec::new();
-        // SAFETY: the callback only writes to the live vector.
-        unsafe { EnumWindows(Some(collect), LPARAM(&raw mut found as isize)) }
-            .map_err(|e| e.to_string())?;
+        let found = top_level_windows().map_err(|e| e.to_string())?;
         let mut windows = Vec::new();
         for window in found {
             // SAFETY: a stale handle is treated as not visible. Unknown cloak
@@ -508,10 +525,7 @@ mod platform {
     }
 
     fn collect_windows(include_owned_tools: bool) -> Result<Vec<WindowInfo>, String> {
-        let mut found: Vec<HWND> = Vec::new();
-        // SAFETY: the callback only pushes into `found`, which outlives the call.
-        unsafe { EnumWindows(Some(collect), LPARAM(&raw mut found as isize)) }
-            .map_err(|e| e.to_string())?;
+        let found = top_level_windows().map_err(|e| e.to_string())?;
         let own = std::process::id();
         let mut windows = Vec::new();
         for window in found {
@@ -630,6 +644,17 @@ mod platform {
                 ))),
                 Err("busy: window owner could not be verified".into())
             );
+        }
+
+        #[test]
+        fn a_foreground_window_left_out_of_the_enumeration_is_added_once() {
+            let h = |v: usize| HWND(v as *mut _);
+            let mut found = vec![h(1), h(2)];
+            add_front(&mut found, h(2));
+            add_front(&mut found, h(0));
+            assert_eq!(found, [h(1), h(2)]);
+            add_front(&mut found, h(3));
+            assert_eq!(found, [h(3), h(1), h(2)]);
         }
 
         #[test]

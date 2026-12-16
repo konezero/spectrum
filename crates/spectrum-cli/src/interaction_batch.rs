@@ -339,9 +339,18 @@ fn run_with_deadline(
             Ok(content) => {
                 let receipt = content_receipt(&content);
                 let delivery = receipt["delivery"].as_str().unwrap_or("sent").to_owned();
+                let differs = receipt["text_check"] == "differs";
                 receipts.push(
                     json!({"step":index,"tool":step.tool,"delivery":delivery,"receipt":receipt}),
                 );
+                // Later steps (a Ctrl+S, say) assume the text is there.
+                if differs {
+                    stopped = Some(json!({
+                        "after_step": index,
+                        "reason": "the text was sent but the focused field does not show it; look before continuing"
+                    }));
+                    break;
+                }
             }
             Err(error) => {
                 failure = Some(match serde_json::from_str::<Value>(&error) {
@@ -364,6 +373,7 @@ fn run_with_deadline(
         }
     }
     let sent = receipts.len();
+    // A step that was sent but stopped the batch is counted in `sent`.
     let attempted = sent + usize::from(failure.is_some());
     let status = if failure.is_some() {
         "failed"
@@ -430,6 +440,40 @@ fn wait(duration: Duration, stop: &dyn Fn() -> Option<String>) -> Option<String>
             return None;
         }
         std::thread::sleep(WAIT_SLICE.min(until - now));
+    }
+}
+
+#[cfg(test)]
+mod text_check_tests {
+    use super::*;
+
+    #[test]
+    fn a_type_step_whose_text_does_not_show_stops_the_batch() {
+        for (check, sent, status) in [("differs", 1, "stopped"), ("matches", 2, "completed")] {
+            let step = |tool: &'static str| Step {
+                tool,
+                wait_ms: 0,
+                arguments: json!({}),
+            };
+            let plan = Plan {
+                batch_id: "b".into(),
+                interaction: 1,
+                image: false,
+                region: Value::Null,
+                digest: 0,
+                steps: vec![step("type"), step("key")],
+            };
+            let task = |receipt: Value| -> StepTask {
+                Box::new(move || Ok(vec![json!({"type":"text","text":receipt.to_string()})]))
+            };
+            let tasks = vec![
+                task(json!({"delivery":"sent","text_check":check})),
+                task(json!({"delivery":"sent"})),
+            ];
+            let summary = run(&plan, tasks, &|| None, || unreachable!()).summary;
+            assert_eq!(summary["status"], status, "{check}");
+            assert_eq!(summary["steps_sent"], sent, "{check}");
+        }
     }
 }
 

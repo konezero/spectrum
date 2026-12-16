@@ -209,6 +209,18 @@ pub trait InputSink {
     /// Whether a click or scroll at this screen point would reach the surface, with no
     /// other window over it. A backend that cannot tell says `true` and documents it.
     fn is_at(&mut self, x: i32, y: i32) -> Result<bool, SpectrumError>;
+    /// Whether a menu or other pop-up of the surface's window is what is at this screen
+    /// point. It may reach outside the window, where a click is otherwise refused. A
+    /// backend that cannot tell says `false`.
+    fn is_popup_at(&mut self, _x: i32, _y: i32) -> Result<bool, SpectrumError> {
+        Ok(false)
+    }
+    /// The text of the field that has the keyboard focus in the surface, to compare with
+    /// what was typed. `None` when it cannot be read or must not be (a password field).
+    /// It is never reported to a caller.
+    fn focused_text(&mut self) -> Option<String> {
+        None
+    }
     /// Hands the action to the system.
     fn deliver(&mut self, action: &ScreenAction) -> Result<(), DeliveryError>;
 

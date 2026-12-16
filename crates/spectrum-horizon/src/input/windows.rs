@@ -11,6 +11,8 @@
 //!   must answer a message (so a stalled application is waited for), then `TYPE_PACE`
 //!   passes. That makes it unlikely, not impossible: answering does not prove the key
 //!   events were read. Only the frames after the action show what arrived.
+//!   A line break (`\n`, `\r` or `\r\n`) is the Enter key, as on X11: applications
+//!   drop or misread a line feed sent as a character.
 //! - **Drag.** The button goes down at the start, the pointer travels in small moves,
 //!   each after the window answers, and the button goes up at the end. It stops when
 //!   the person used the mouse or keyboard, the window stops answering, or another
@@ -69,6 +71,8 @@ const WHEEL_DELTA: i32 = 120;
 const TYPE_PACE: Duration = Duration::from_millis(30);
 /// How long a window may take to answer between typed units before typing stops.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long reading back the focused field may take.
+const FOCUSED_VALUE_TIMEOUT: Duration = Duration::from_millis(500);
 
 fn display_contains(bounds: Bounds, x: i32, y: i32) -> bool {
     let right = i64::from(bounds.x) + i64::from(bounds.width);
@@ -91,6 +95,89 @@ fn failed(what: &str, e: impl std::fmt::Display) -> SpectrumError {
         ErrorKind::Unsupported,
         format!("Windows input: {what}: {e}"),
     )
+}
+
+/// The UTF-16 units to type for `text`, with each line break as one `\n`.
+fn type_units(text: &str) -> Vec<u16> {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .encode_utf16()
+        .collect()
+}
+
+/// Sends one unit of typed text: a line break as the Enter key, anything else as a
+/// Unicode key event.
+fn send_type_unit(unit: u16, inject: impl FnMut(&[INPUT]) -> usize) -> Result<(), DeliveryError> {
+    if unit == u16::from(b'\n') {
+        send_key_events(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0), inject)
+    } else {
+        send_key_events(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE, inject)
+    }
+}
+
+/// The value of the element that has the keyboard focus, when UI Automation says it is
+/// not a password field and gives one. Read on its own thread, so an application that
+/// does not answer holds the caller for `FOCUSED_VALUE_TIMEOUT` at most; while such a
+/// read is still out, further ones give nothing.
+fn focused_value() -> Option<String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("spectrum-focused-value".into())
+        .spawn(move || {
+            struct Done;
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    BUSY.store(false, Ordering::Release);
+                }
+            }
+            let done = Done;
+            let value = read_focused_value();
+            drop(done);
+            let _ = tx.send(value);
+        });
+    if spawned.is_err() {
+        BUSY.store(false, Ordering::Release);
+        return None;
+    }
+    rx.recv_timeout(FOCUSED_VALUE_TIMEOUT).ok().flatten()
+}
+
+fn read_focused_value() -> Option<String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
+    };
+    // SAFETY: COM is initialised for this thread and released after every interface made
+    // in the closure is dropped.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let value = (|| {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let element = uia.GetFocusedElement().ok()?;
+            // Fails closed: the value is read only after the element says it is no
+            // password field.
+            if element.CurrentIsPassword().ok()?.as_bool() {
+                return None;
+            }
+            let pattern = element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok()?;
+            Some(pattern.CurrentValue().ok()?.to_string())
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        value
+    }
 }
 
 fn check_type_unit(
@@ -254,7 +341,7 @@ impl WindowsInput {
         text: &str,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<(), DeliveryError> {
-        let units: Vec<u16> = text.encode_utf16().collect();
+        let units = type_units(text);
         for (done, &unit) in units.iter().enumerate() {
             let stopped = |kind: ErrorKind, why: &str| DeliveryError {
                 partly: done > 0,
@@ -312,10 +399,9 @@ impl WindowsInput {
                     units.len()
                 ),
             )?;
-            let result =
-                send_key_events(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE, |events| unsafe {
-                    SendInput(events, size_of::<INPUT>() as i32) as usize
-                });
+            let result = send_type_unit(unit, |events| unsafe {
+                SendInput(events, size_of::<INPUT>() as i32) as usize
+            });
             // The injected events must not be mistaken for subsequent human input,
             // including when only part of the pair was accepted.
             result.map_err(|e| DeliveryError {
@@ -930,6 +1016,25 @@ impl InputSink for WindowsInput {
         }
     }
 
+    fn is_popup_at(&mut self, x: i32, y: i32) -> Result<bool, SpectrumError> {
+        let InputSurface::Window(_) = self.surface else {
+            return Ok(false);
+        };
+        let _dpi =
+            crate::windows_dpi::PhysicalDpi::enter().map_err(|e| failed("DPI awareness", e))?;
+        let target = self.hwnd().expect("window surface has an HWND");
+        // SAFETY: plain window queries.
+        let hit = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+        Ok(!hit.is_invalid() && popup_of(target, hit))
+    }
+
+    fn focused_text(&mut self) -> Option<String> {
+        if !matches!(self.is_foreground(), Ok(true)) {
+            return None;
+        }
+        focused_value()
+    }
+
     fn deliver(&mut self, action: &ScreenAction) -> Result<(), DeliveryError> {
         self.deliver_cancellable(action, &std::sync::atomic::AtomicBool::new(false))
     }
@@ -1150,6 +1255,37 @@ mod tests {
         ] {
             assert!(protected::is_refusal(&error), "{error}");
         }
+    }
+
+    #[test]
+    fn a_line_break_is_typed_as_the_enter_key() {
+        let units = type_units("a\r\nb\nc\r한");
+        assert_eq!(String::from_utf16_lossy(&units), "a\nb\nc\n한");
+        let sent = |unit: u16| {
+            let mut keys = Vec::new();
+            send_type_unit(unit, |events| {
+                for event in events {
+                    // SAFETY: `send_type_unit` builds keyboard events only.
+                    let ki = unsafe { event.Anonymous.ki };
+                    keys.push((ki.wVk, ki.wScan, ki.dwFlags));
+                }
+                events.len()
+            })
+            .unwrap();
+            keys
+        };
+        let plain = KEYBD_EVENT_FLAGS(0);
+        assert_eq!(
+            sent(10),
+            [(VK_RETURN, 0, plain), (VK_RETURN, 0, KEYEVENTF_KEYUP)]
+        );
+        assert_eq!(
+            sent(0xd55c),
+            [
+                (VIRTUAL_KEY(0), 0xd55c, KEYEVENTF_UNICODE),
+                (VIRTUAL_KEY(0), 0xd55c, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ]
+        );
     }
 
     #[test]

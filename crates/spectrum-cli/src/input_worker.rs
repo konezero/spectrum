@@ -680,6 +680,10 @@ impl InputWorker {
             let now = state.now();
             let state = &mut *state;
             let foreground_before = state.sink.foreground_window();
+            let typed = match action {
+                InputAction::Type { text } => Some((text.as_str(), state.sink.focused_text())),
+                _ => None,
+            };
             let receipt = state.control.act_cancellable(
                 state.sink.as_mut(),
                 InputActionRequest {
@@ -727,6 +731,13 @@ impl InputWorker {
             let after_action = state.now();
             state.after_action(after_action);
             let mut result = spectrum_observe::input::receipt_json(&receipt);
+            if let Some((text, before)) = typed
+                && receipt.delivery == spectrum_contracts::DeliveryStatus::Sent
+            {
+                let sink = &mut state.sink;
+                result["text_check"] =
+                    json!(check_typed_text(text, before.as_deref(), || sink.focused_text()));
+            }
             result["input_lock"] = state.input_lock_report();
             if !matches!(
                 &receipt.delivery,
@@ -1078,8 +1089,61 @@ fn receipt_snapshot_in_state(state: &State, target_session: &str, action: u64) -
     })
 }
 
+/// How long typed text may take to show in the focused field before it counts as
+/// different.
+const TYPED_TEXT_SETTLE: Duration = Duration::from_millis(600);
+
+/// Whether the focused field shows `text` after it was typed: `matches`, `differs`, or
+/// `unknown` when the field cannot be read or did not change. `before` is its value from
+/// before the typing and `read` gives its value now. Only this word leaves the worker,
+/// never a field's value.
+fn check_typed_text(
+    text: &str,
+    before: Option<&str>,
+    mut read: impl FnMut() -> Option<String>,
+) -> &'static str {
+    let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+    let text = lines(text);
+    let text = text.trim_end_matches('\n');
+    let Some(before) = before.map(lines) else {
+        return "unknown";
+    };
+    if text.is_empty() || text.contains(|c: char| c.is_control() && c != '\n') {
+        return "unknown";
+    }
+    let deadline = std::time::Instant::now() + TYPED_TEXT_SETTLE;
+    loop {
+        let Some(now) = read().map(|s| lines(&s)) else {
+            return "unknown";
+        };
+        if now != before && now.contains(text) {
+            return "matches";
+        }
+        if std::time::Instant::now() >= deadline {
+            return if now == before { "unknown" } else { "differs" };
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_text_is_compared_with_the_focused_field() {
+        let check = |text, before: Option<&str>, after: Option<&str>| {
+            super::check_typed_text(text, before, || after.map(str::to_owned))
+        };
+        let korean = "시험이 끝났습니다.";
+        assert_eq!(check(korean, Some(""), Some(korean)), "matches");
+        assert_eq!(check(korean, Some(""), Some("이이 다다다다.")), "differs");
+        assert_eq!(check("a\nb\n", Some("x"), Some("xa\rb\r")), "matches");
+        assert_eq!(check("a\nb", Some(""), Some("ab")), "differs");
+        assert_eq!(check("abc", Some("same"), Some("same")), "unknown");
+        assert_eq!(check("abc", None, Some("abc")), "unknown");
+        assert_eq!(check("abc", Some(""), None), "unknown");
+        assert_eq!(check("a\tb", Some(""), Some("a")), "unknown");
+    }
+
     use super::*;
     use spectrum_contracts::{Button, ErrorKind, Generation, SpectrumError, SurfaceId, TimeSource};
     use spectrum_runtime::{DeliveryError, ScreenAction};

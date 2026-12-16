@@ -2901,6 +2901,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut allowed_launches: Vec<(String, Vec<std::ffi::OsString>)> = Vec::new();
     let mut launch_labels: Vec<Option<String>> = Vec::new();
     let mut headless = None;
+    let mut tool_selection: Option<crate::tool_domains::Selection> = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if let Some(size) = crate::headless_mcp::parse_flag(arg) {
@@ -2918,6 +2919,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 )
             }
             "--allow-input" => allow_input = true,
+            "--tools" => {
+                let selection =
+                    crate::tool_domains::Selection::parse(args.next().map(String::as_str))?;
+                if tool_selection.replace(selection).is_some() {
+                    return Err("--tools may be given once".into());
+                }
+            }
             "--host-controlled" => host_controlled = true,
             "--allow-display" => allow_display = true,
             "--allow-close-launched" => allow_close_launched = true,
@@ -3006,11 +3014,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             _ => {
                 return Err(
-                    "usage: spectrum mcp [--headless[:WxH] [--launch PATH [--launch-arg ARG]...] [--allow-input] | --host-controlled | [--observe window:TITLE|pid:N] [--scope desktop [--allow-pid PID|--allow-title TITLE|--launch PATH [--launch-arg ARG]...|--allow-launch PATH [--allow-launch-arg ARG]... [--allow-launch-label LABEL]]...] [--allow-input] [--allow-display] [--allow-close-launched]]".into(),
+                    "usage: spectrum mcp [--tools DOMAIN[,DOMAIN]...] [--headless[:WxH] [--launch PATH [--launch-arg ARG]...] [--allow-input] | --host-controlled | [--observe window:TITLE|pid:N] [--scope desktop [--allow-pid PID|--allow-title TITLE|--launch PATH [--launch-arg ARG]...|--allow-launch PATH [--allow-launch-arg ARG]... [--allow-launch-label LABEL]]...] [--allow-input] [--allow-display] [--allow-close-launched]]".into(),
                 );
             }
         }
     }
+    let tool_selection = tool_selection.unwrap_or_default();
     if let Some(selector) = selector.as_deref() {
         Selector::parse(selector)?;
     }
@@ -3366,6 +3375,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     None
                 } else if cancel_notification(&message, &waits) {
                     None
+                } else if let Some(refusal) = tool_selection.refusal(&message) {
+                    message.get("id").map(|id| {
+                        wait_error(
+                            id.clone(),
+                            message["params"]["_meta"]
+                                .get("io.modelcontextprotocol/protocolVersion")
+                                .is_some(),
+                            &refusal,
+                        )
+                    })
                 } else if let Some(reply) = in_flight_request_preflight_reply(&message, &waits) {
                     Some(reply)
                 } else if let Some(reply) = in_flight_target_list_reply(&message, &waits) {
@@ -3405,7 +3424,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
             ),
         };
-        if let Some(reply) = reply {
+        if let Some(mut reply) = reply {
+            tool_selection.filter_list(&mut reply);
             waits.write_response(&reply)?;
         }
     }
@@ -10052,7 +10072,7 @@ fn input_tools() -> Vec<Value> {
     ];
     out.push(build(
         crate::interaction_batch::TOOL,
-        "Run up to 32 predictable input steps (click, hover, scroll, drag, key, type) in order inside one active interaction, then return one masked attached-window image so a single call does what would otherwise take one call per step plus an image call. Use it for steps whose coordinates and keys you already know; check the result in the final image, and use individual tools when the next step depends on what you see. Each step goes through exactly the same checks as its individual tool (input opt-in, scope, lease, interaction, target_session, surface generation, live window or display check, foreground/hit-test, take-back); the batch grants no permission and does not extend the lease. interaction and generation apply to every step; steps may not set them. The batch stops at the first step that is not delivered as sent and never retries: receipts lists the steps sent, failed_step has the step's receipt (refused or partial) or error (delivery not_sent), steps_not_run counts the rest. Cancelling the request, interaction_cancel or a person taking control back stops it before the next step and skips the image. wait_ms (0 to 5000 per step, 15000 in total) pauses after a step; the whole loop has a 60 s budget. image (default true) uses the image tool's masked path with an optional region; a display target has no masked image path, so pass image:false there and check with display_image. batch_id is required: repeating it with the same arguments returns the earlier summary without sending again (image not re-captured), repeating it with different arguments is refused; ids live in server memory only. Delivery is not proof of a UI result.",
+        "Run up to 32 predictable input steps (click, hover, scroll, drag, key, type) in order inside one active interaction, then return one masked attached-window image so a single call does what would otherwise take one call per step plus an image call. Use it for steps whose coordinates and keys you already know; check the result in the final image, and use individual tools when the next step depends on what you see. Each step goes through exactly the same checks as its individual tool (input opt-in, scope, lease, interaction, target_session, surface generation, live window or display check, foreground/hit-test, take-back); the batch grants no permission and does not extend the lease. interaction and generation apply to every step; steps may not set them. The batch stops at the first step that is not delivered as sent, or after a type step whose receipt says text_check differs, and never retries: receipts lists the steps sent, failed_step has the step's receipt (refused or partial) or error (delivery not_sent), steps_not_run counts the rest. Cancelling the request, interaction_cancel or a person taking control back stops it before the next step and skips the image. wait_ms (0 to 5000 per step, 15000 in total) pauses after a step; the whole loop has a 60 s budget. image (default true) uses the image tool's masked path with an optional region; a display target has no masked image path, so pass image:false there and check with display_image. batch_id is required: repeating it with the same arguments returns the earlier summary without sending again (image not re-captured), repeating it with different arguments is refused; ids live in server memory only. Delivery is not proof of a UI result.",
         json!({
             "batch_id":{"type":"string","minLength":1,"maxLength":128,"description":"Caller-chosen id; reuse only to fetch the result of the same batch again"},
             "interaction":{"type":"integer","minimum":1},
@@ -10106,7 +10126,7 @@ fn input_tools() -> Vec<Value> {
             required.extend(["to_x", "to_y"]);
         }
         if name == "type" {
-            props["text"] = json!({"type":"string"});
+            props["text"] = json!({"type":"string","description":"A line break is typed as the Enter key, which may submit in a chat box or form. On Windows a sent receipt has text_check: matches or differs as the focused field shows the text or not, or unknown when the field cannot tell."});
             required.push("text");
         }
         if name == "key" {
@@ -20766,6 +20786,58 @@ mod tests {
             ])
         );
         assert!(tool["inputSchema"]["properties"]["target_session"].is_null());
+    }
+
+    #[test]
+    fn every_tool_is_in_exactly_one_domain() {
+        let mut server = display_test_server();
+        let reply = server
+            .handle(&super::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+            .unwrap();
+        let mut served: Vec<String> = reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        let mut grouped: Vec<String> = crate::tool_domains::all_tools()
+            .map(str::to_owned)
+            .collect();
+        served.sort();
+        grouped.sort();
+        assert_eq!(
+            served, grouped,
+            "add a new tool to a domain in tool_domains.rs"
+        );
+    }
+
+    #[test]
+    fn universe_neural_gets_its_tools_without_the_flag() {
+        let mut server = display_test_server();
+        let mut reply = server
+            .handle(&super::json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+            .unwrap();
+        crate::tool_domains::Selection::default().filter_list(&mut reply);
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        // universe-neural runs `spectrum mcp` with no --tools and calls these.
+        for name in [
+            "scope_status",
+            "scope_end",
+            "target_list",
+            "target_attach",
+            "image",
+            "launch_close_window",
+            "display_list",
+            "display_attach",
+            "display_image",
+            "interaction_start",
+            "interaction_finish",
+            "click",
+            "type",
+            "key",
+        ] {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+        }
     }
 
     #[test]

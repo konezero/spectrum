@@ -8,7 +8,7 @@
 //!   is sent. Callers also poll `check_person` while a lease lasts, so this counts when
 //!   no action follows. Until the next grant, actions say `cancelled_by_person`.
 //! - **Inside the surface only.** Positions are in its pixels and must lie inside it,
-//!   and no other window may cover the point (`not_focused`); the hit test and input
+//!   or for a click, scroll or hover on a pop-up of the surface, and no other window may cover the point (`not_focused`); the hit test and input
 //!   delivery are separate operations, so window changes between them can race.
 //! - **Text in bounded pieces.** At most `MAX_TYPE_UNITS` per action, as a backend may
 //!   take a while to type it.
@@ -624,9 +624,22 @@ impl InputControl {
         x: f64,
         y: f64,
     ) -> Result<(i32, i32), SpectrumError> {
-        let point = Self::surface_point(target, x, y)?;
-        let origin = sink.origin()?;
-        Ok(Self::screen_point_at_origin(point, origin))
+        let outside = match Self::surface_point(target, x, y) {
+            Ok(point) => return Ok(Self::screen_point_at_origin(point, sink.origin()?)),
+            Err(outside) => outside,
+        };
+        // A menu of the window may open past its edge: that part takes input too.
+        let near = |v: f64| v.is_finite() && v.abs() < 65_536.0;
+        if near(x)
+            && near(y)
+            && let Ok(origin) = sink.origin()
+        {
+            let point = Self::screen_point_at_origin((x.floor() as i32, y.floor() as i32), origin);
+            if sink.is_popup_at(point.0, point.1)? {
+                return Ok(point);
+            }
+        }
+        Err(outside)
     }
 
     fn surface_point(target: Target, x: f64, y: f64) -> Result<(i32, i32), SpectrumError> {
@@ -716,6 +729,8 @@ mod tests {
         observation_unavailable: bool,
         /// Another window lies over the surface.
         covered: bool,
+        /// A pop-up of the surface, as screen `(left, top, right, bottom)`.
+        popup: Option<(i32, i32, i32, i32)>,
         /// How the next delivery fails.
         fails: Option<DeliveryError>,
         sent: Vec<ScreenAction>,
@@ -759,6 +774,11 @@ mod tests {
         }
         fn is_at(&mut self, _: i32, _: i32) -> Result<bool, SpectrumError> {
             Ok(!self.covered)
+        }
+        fn is_popup_at(&mut self, x: i32, y: i32) -> Result<bool, SpectrumError> {
+            Ok(self
+                .popup
+                .is_some_and(|(l, t, r, b)| (l..r).contains(&x) && (t..b).contains(&y)))
         }
         fn deliver(&mut self, action: &ScreenAction) -> Result<(), DeliveryError> {
             if let Some(e) = self.fails.take() {
@@ -1372,7 +1392,21 @@ mod tests {
             None,
             at(1),
         );
+        // A finite point outside may be on a pop-up, so the origin is asked for; when it
+        // cannot be read the point is still refused as outside.
         assert_eq!(refused(&invalid_start), ErrorKind::InvalidArgument);
+        assert_eq!(sink.origin_reads, 1);
+        sink.origin_reads = 0;
+
+        let not_a_point = control.act(
+            &mut sink,
+            T,
+            T.generation,
+            &click(f64::NAN, 2.0),
+            None,
+            at(1),
+        );
+        assert_eq!(refused(&not_a_point), ErrorKind::InvalidArgument);
         assert_eq!(sink.origin_reads, 0);
 
         let invalid_end = control.act(
@@ -1537,6 +1571,38 @@ mod tests {
         );
         assert_eq!(refused(&r), ErrorKind::StaleReference);
         assert!(s.sent.is_empty());
+    }
+
+    #[test]
+    fn a_point_outside_the_surface_is_taken_only_on_its_pop_up() {
+        let (mut c, mut s) = (InputControl::new(), sink());
+        s.origin = (1000, 500);
+        // A submenu that opened past the right edge of the 300 px wide window.
+        s.popup = Some((1310, 520, 1450, 700));
+        c.grant(&mut s, T, MAX_LEASE_NS, at(0)).unwrap();
+        let r = c.act(&mut s, T, T.generation, &click(350.0, 40.0), None, at(1));
+        assert_eq!(r.delivery, DeliveryStatus::Sent);
+        assert!(matches!(
+            s.sent.as_slice(),
+            [ScreenAction::Click {
+                x: 1350,
+                y: 540,
+                ..
+            }]
+        ));
+        // Outside both the window and the pop-up, and a drag to the pop-up.
+        let r = c.act(&mut s, T, T.generation, &click(500.0, 40.0), None, at(1));
+        assert_eq!(refused(&r), ErrorKind::InvalidArgument);
+        let drag = InputAction::Drag {
+            x: 10.0,
+            y: 10.0,
+            to_x: 350.0,
+            to_y: 40.0,
+            button: spectrum_contracts::Button::Left,
+        };
+        let r = c.act(&mut s, T, T.generation, &drag, None, at(1));
+        assert_eq!(refused(&r), ErrorKind::InvalidArgument);
+        assert_eq!(s.sent.len(), 1);
     }
 
     #[test]
