@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas drawing layer</title>
+<style>
+  /* Fully see-through but for the drawings: the window under it is what is looked at. */
+  html, body { margin: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; font: 13px system-ui, sans-serif; }
+  #scene { width: 100%; height: 100%; display: block; touch-action: none; }
+  body.drawing #scene { outline: 2px dashed #2563eb; outline-offset: -2px; cursor: crosshair; }
+  body.hidden #scene { visibility: hidden; }
+  #scene text { font: 14px system-ui, sans-serif; }
+  #scene .label { text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+  #draft { pointer-events: none; }
+  #llm-pointer path { fill: #7c3aed; stroke: #fff; stroke-width: 1.6; stroke-linejoin: round; }
+  #llm-pointer text { fill: #7c3aed; font-size: 12px; font-weight: 700; }
+  #note { position: fixed; left: 8px; bottom: 8px; padding: 4px 10px; border-radius: 8px; background: Canvas; color: CanvasText; border: 1px solid #888; }
+  #note:empty { display: none; }
+  #typed { position: fixed; display: none; font: 14px system-ui, sans-serif; padding: 4px 6px; min-width: 14em; }
+  #menu { position: fixed; display: none; width: 232px; max-height: calc(100% - 8px); overflow-y: auto; padding: 6px; border-radius: 10px; background: #22262d; color: #e8eaed; border: 1px solid #3a404a; box-shadow: 0 10px 28px rgba(0,0,0,.45); }
+  #menu button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; }
+  #menu button:hover, #menu button:focus-visible { background: #323844; }
+  #menu button[aria-pressed="true"] { background: #2563eb; color: #fff; }
+  #menu .tools { display: flex; gap: 2px; }
+  #menu .tools button { justify-content: center; padding: 7px 0; }
+  #menu .colors { display: flex; gap: 9px; justify-content: center; padding: 6px 0 2px; }
+  #menu span { opacity: .65; }
+  #menu hr { border: 0; border-top: 1px solid #3a404a; margin: 4px 6px; }
+  :root { color-scheme: light dark; }
+</style>
+</head>
+<body class="drawing">
+<svg id="scene" xmlns="http://www.w3.org/2000/svg" aria-label="Drawings over the window">
+  <g id="objects"></g>
+  <g id="draft"></g>
+  <g id="llm-pointer" style="display:none; pointer-events:none">
+    <path d="M0 0 L0 20 L6 14.5 L10 22.5 L13.5 21 L9.5 13 L17 13 Z"></path>
+    <text x="16" y="30">LLM</text>
+  </g>
+</svg>
+<input id="typed" autocomplete="off" aria-label="Text to place" placeholder="Text, then Enter">
+<div id="note" role="status"></div>
+<div id="menu" role="menu" aria-label="Drawing menu">
+  <div class="tools">
+    <button type="button" data-tool="select" data-icon="select" aria-label="Select" title="Select"></button>
+    <button type="button" data-tool="rect" data-icon="rect" aria-label="Box" title="Box"></button>
+    <button type="button" data-tool="ellipse" data-icon="ellipse" aria-label="Oval" title="Oval"></button>
+    <button type="button" data-tool="stroke" data-icon="stroke" aria-label="Pen" title="Pen"></button>
+    <button type="button" data-tool="text" data-icon="text" aria-label="Text" title="Text"></button>
+  </div>
+  <div class="colors" role="group" aria-label="Pen color"></div>
+  <hr>
+  <button type="button" data-do="ask">Ask about this spot</button>
+  <button type="button" data-do="delete">Delete this drawing<span>Del</span></button>
+  <button type="button" data-do="clear">Delete all drawings</button>
+  <button type="button" data-do="undo">Undo<span>Ctrl+Z</span></button>
+  <hr>
+  <button type="button" data-do="use">Use the app<span>Ctrl+Shift+D</span></button>
+  <button type="button" data-do="chat">Bring the chat here</button>
+  <button type="button" data-do="hide">Hide drawings</button>
+  <hr>
+  <button type="button" data-do="off">Stop drawing on this window<span>Esc</span></button>
+</div>
+<script src="i18n.js"></script>
+<script src="icons.js"></script>
+<script src="scene.js"></script>
+<script src="board.js"></script>
+<script src="sketch.js"></script>
+</body>
+</html>

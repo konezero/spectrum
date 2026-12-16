@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas overlay</title>
+<style>
+  /* Fully transparent: the overlay draws only the LLM pointer. It is click-through, so
+     the person keeps using the real apps underneath. */
+  html, body { margin: 0; background: transparent; overflow: hidden; width: 100%; height: 100%; }
+  #pointer { position: absolute; left: 0; top: 0; display: none; pointer-events: none;
+             transform: translate(-2px, -2px); }
+  #pointer svg { display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+  /* Shown while the push-to-talk key is held and the microphone is open. */
+  #mic { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); display: none;
+         padding: 4px 12px; border-radius: 12px; font: 600 13px system-ui, sans-serif;
+         color: #fff; background: #dc2626; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  #label { position: absolute; left: 18px; top: 18px; padding: 2px 8px; border-radius: 10px;
+           font: 600 12px system-ui, sans-serif; color: #fff; background: #7c3aed; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="mic">&#9679; Microphone on</div>
+<div id="pointer">
+  <svg width="22" height="26" viewBox="0 0 22 26" aria-hidden="true">
+    <path d="M2 2 L2 22 L8 16.5 L12 24.5 L15.5 23 L11.5 15 L19 15 Z" fill="#7c3aed" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+  </svg>
+  <div id="label">LLM</div>
+</div>
+<script>
+  // Positions arrive in the primary monitor's physical pixels; the page is in CSS pixels.
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const pointer = document.getElementById("pointer");
+  const mic = document.getElementById("mic");
+
+  async function redraw() {
+    const state = await invoke("get_state");
+    mic.style.display = state.voice && state.voice.status === "recording" ? "block" : "none";
+    const p = state.pointers.assistant;
+    const onPicture = state.board && state.board.picture && state.board.assistant_pointer;
+    if (!p || p.space !== "screen" || onPicture) {
+      pointer.style.display = "none";
+      return;
+    }
+    const scale = window.devicePixelRatio || 1;
+    pointer.style.left = (p.x / scale) + "px";
+    pointer.style.top = (p.y / scale) + "px";
+    pointer.style.display = "block";
+    // Tell the app what was drawn, so the end-to-end check can see it.
+    await invoke("overlay_rendered", { x: p.x, y: p.y, revision: state.revision });
+  }
+
+  listen("workspace-changed", () => { redraw(); });
+  redraw();
+</script>
+</body>
+</html>

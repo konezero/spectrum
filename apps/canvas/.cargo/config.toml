@@ -1,0 +1,5 @@
+# Cargo reads this when it runs with apps/canvas as the working directory (as
+# scripts/install-canvas.ps1 does), not for `--manifest-path` from elsewhere.
+# A static CRT means spectrum-canvas.exe needs no Visual C++ Redistributable.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

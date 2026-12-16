@@ -1,0 +1,50 @@
+# Spectrum
+
+AI가 내 화면을 보고, **화면 위에 그려서** 알려 주는 도구입니다. Claude Code 플러그인으로 씁니다. Windows 10/11.
+
+> "메모장에서 글자 크기 어디서 바꿔? 화면에 그려서 알려줘"
+
+*Spectrum lets an AI see the windows on your screen and explain things by drawing on top of them. It runs as a Claude Code plugin, an MCP server and a small desktop app. Windows 10/11.*
+
+## 들어 있는 것
+
+- **Spectrum MCP** (`crates/`): 창 목록, 화면 읽기, 비밀값을 가린 화면 이미지. 클릭과 타이핑은 따로 켜야 됩니다.
+- **Spectrum Canvas** (`apps/canvas/`): 창 위에 겹치는 그림 층. 사람과 AI가 같이 그리고, 채팅하고, (OpenAI 키가 있으면) 말로 대화합니다.
+- **스킬** (`skills/`, `plugins/`): 그려서 설명하기, 앱 조작, 디자인 QA.
+
+## 설치
+
+아직 미리 빌드한 파일은 없습니다. [Rust](https://rustup.rs), WebView2(Windows 11에는 기본 포함), [Claude Code](https://claude.com/claude-code)가 있으면:
+
+```powershell
+git clone https://github.com/konezero/spectrum
+```
+
+```powershell
+cd spectrum
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-claude-plugin.ps1 -Build -Install
+```
+
+Claude Code 새 세션을 열면 됩니다. 클릭·타이핑을 허용하려면 `/plugin`에서 spectrum의 `Let Claude click and type`을 켜세요.
+
+지우기: `claude plugin uninstall spectrum@universe-spectrum-local`
+
+## 알아 두세요
+
+- 초기 버전입니다. 주로 Windows 11 PC 한 대에서 써 봤습니다. Linux는 일부만, macOS는 안 됩니다.
+- AI에게 보여 준 화면은 그 AI 서비스로 전송됩니다. 음성을 켜면 음성은 OpenAI로 갑니다.
+- 비밀값 가리기는 모든 것을 잡지 못합니다. 민감한 창을 띄운 채로 쓰지 마세요.
+- 조작을 켜면 AI가 이 PC의 마우스와 키보드를 씁니다. 켜기 전에 생각해 보세요.
+
+## 문서
+
+[구조](docs/architecture.md), [계약](docs/contracts.md), [플랫폼](docs/platforms.md). 개발은 별도 저장소에서 하고 이곳에는 릴리스 시점의 소스를 올립니다. 소스 주석이 가리키는 문서 중 일부는 여기에 없습니다.
+
+## 라이선스
+
+[GNU Affero General Public License v3.0 only](LICENSE). Copyright (c) 2026 konezero. 외부 구성요소는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+이슈는 환영하지만 PR은 받지 않습니다. Issues are welcome; pull requests are not accepted.

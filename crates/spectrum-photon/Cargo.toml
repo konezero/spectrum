@@ -1,0 +1,10 @@
+[package]
+name = "spectrum-photon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+spectrum-contracts = { path = "../spectrum-contracts" }
+# Deflate for PNG only (MIT OR Zlib OR Apache-2.0, pure Rust, no unsafe in this crate).
+miniz_oxide = "0.9"

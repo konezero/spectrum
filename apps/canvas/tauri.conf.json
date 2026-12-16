@@ -1,0 +1,72 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Spectrum Canvas",
+  "version": "0.0.0",
+  "identifier": "dev.universe.spectrum.canvas",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "canvas",
+        "title": "Canvas",
+        "url": "index.html",
+        "width": 960,
+        "height": 640,
+        "minWidth": 320,
+        "minHeight": 360
+      },
+      {
+        "label": "overlay",
+        "title": "Canvas overlay",
+        "url": "overlay.html",
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "shadow": false,
+        "resizable": false,
+        "width": 800,
+        "height": 600
+      },
+      {
+        "label": "sketch",
+        "title": "Canvas drawing layer",
+        "url": "sketch.html",
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "resizable": false,
+        "focus": false,
+        "visible": false,
+        "width": 800,
+        "height": 600
+      },
+      {
+        "label": "tools",
+        "title": "Canvas drawing tools",
+        "url": "tools.html",
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "visible": false,
+        "width": 420,
+        "height": 48
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png", "icons/icon.ico"]
+  }
+}

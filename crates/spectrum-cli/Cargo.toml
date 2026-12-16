@@ -1,0 +1,36 @@
+[package]
+name = "spectrum-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "spectrum"
+path = "src/main.rs"
+
+[dependencies]
+spectrum-local-ipc = { path = "../spectrum-local-ipc" }
+spectrum-contracts = { path = "../spectrum-contracts" }
+spectrum-horizon = { path = "../spectrum-horizon" }
+spectrum-observe = { path = "../spectrum-observe" }
+spectrum-photon = { path = "../spectrum-photon" }
+spectrum-runtime = { path = "../spectrum-runtime" }
+serde_json = "1"
+getrandom = "0.3"
+
+[features]
+# Adds the `test-window` source: a window this process creates and keeps repainting,
+# for soak tests on Windows where there is no other window to capture.
+test-window = ["spectrum-horizon/test-support"]
+
+[dev-dependencies]
+spectrum-horizon = { path = "../spectrum-horizon", features = ["test-support"] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+]

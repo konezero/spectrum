@@ -1,0 +1,43 @@
+# The Canvas app (Phase 2). A Tauri app with its own manifest, not a member of the main
+# workspace: Tauri and the platform webviews (WebView2, WebKitGTK) must never enter the
+# core build. See docs/phase2-canvas-design.md.
+[package]
+name = "spectrum-canvas"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+canvas-core = { path = "../../crates/canvas-core" }
+canvas-client = { path = "../../crates/canvas-client" }
+spectrum-contracts = { path = "../../crates/spectrum-contracts" }
+spectrum-horizon = { path = "../../crates/spectrum-horizon" }
+spectrum-observe = { path = "../../crates/spectrum-observe" }
+spectrum-photon = { path = "../../crates/spectrum-photon" }
+spectrum-runtime = { path = "../../crates/spectrum-runtime" }
+serde_json = "1"
+getrandom = "0.3"
+# The provider connector: HTTPS with rustls, and the key in the OS credential store.
+ureq = "3"
+keyring = "4"
+# Voice (step 6b): the Realtime API's WebSocket over the same rustls, the microphone and
+# speaker (WASAPI, ALSA; Linux needs libasound2-dev), and the push-to-talk shortcut.
+# `global-hotkey` is what tauri-plugin-global-shortcut wraps; the plugin itself would
+# require Tauri 2.13 and a GTK binding upgrade.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+cpal = { version = "0.18", default-features = false }
+global-hotkey = "0.11"
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[workspace]

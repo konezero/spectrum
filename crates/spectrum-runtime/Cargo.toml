@@ -1,0 +1,13 @@
+[package]
+name = "spectrum-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+spectrum-contracts = { path = "../spectrum-contracts" }
+spectrum-photon = { path = "../spectrum-photon" }
+spectrum-horizon = { path = "../spectrum-horizon" }
+
+[dev-dependencies]
+spectrum-horizon = { path = "../spectrum-horizon", features = ["test-support"] }

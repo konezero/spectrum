@@ -1,0 +1,22 @@
+[package]
+name = "spectrum-local-ipc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# getrandom for request nonces, RustCrypto sha2/hmac for the request and response
+# proofs (all MIT OR Apache-2.0; see docs/phase6-desktop-integration.md), and on Windows
+# the `windows` bindings (MIT OR Apache-2.0) for the discovery file's owner-only ACL.
+[dependencies]
+getrandom = "0.3"
+hmac = "0.13"
+sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+]

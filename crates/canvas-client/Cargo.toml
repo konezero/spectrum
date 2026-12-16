@@ -1,0 +1,15 @@
+[package]
+name = "canvas-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Talks to a running Canvas app over its local API, for harnesses. The library and the
+# commands are std only; `canvas mcp` reads JSON-RPC with serde_json (MIT OR Apache-2.0).
+[[bin]]
+name = "canvas"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+spectrum-local-ipc = { path = "../spectrum-local-ipc" }

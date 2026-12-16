@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas drawing tools</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: Canvas; color: CanvasText; font: 13px system-ui, sans-serif; user-select: none; }
+  body { display: flex; align-items: center; justify-content: center; gap: 2px; border: 1px solid var(--line); box-sizing: border-box; }
+  button { width: 34px; height: 34px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: inherit; display: inline-flex; align-items: center; justify-content: center; }
+  button:hover { background: var(--line); }
+  button[aria-pressed="true"] { background: #2563eb; color: #fff; }
+  #mode { border: 1px solid var(--line); }
+  #colors { display: flex; gap: 5px; align-items: center; }
+  .gap { width: 1px; height: 22px; margin: 0 5px; background: var(--line); }
+</style>
+</head>
+<body>
+<button type="button" id="mode" aria-pressed="true" data-icon="draw" aria-label="Drawing mode" title="Draw on the window, or use the app under the drawings (Ctrl+Shift+D)"></button>
+<button type="button" id="area" aria-pressed="false" data-icon="show" aria-label="Hide the drawing layer" title="Hide the drawing layer"></button>
+<span class="gap"></span>
+<button type="button" data-tool="select" data-icon="select" aria-label="Select" title="Select and move; Delete removes"></button>
+<button type="button" data-tool="rect" data-icon="rect" aria-label="Box" title="Box"></button>
+<button type="button" data-tool="ellipse" data-icon="ellipse" aria-label="Oval" title="Oval"></button>
+<button type="button" data-tool="stroke" data-icon="stroke" aria-label="Pen" title="Pen"></button>
+<button type="button" data-tool="text" data-icon="text" aria-label="Text" title="Click where the text goes"></button>
+<span class="gap"></span>
+<span id="colors" role="group" aria-label="Pen color"></span>
+<span class="gap"></span>
+<button type="button" id="undo" data-icon="undo" aria-label="Undo" title="Undo your newest drawing"></button>
+<button type="button" id="clear" data-icon="clear" aria-label="Delete all drawings" title="Delete all drawings"></button>
+<button type="button" id="off" data-icon="close" aria-label="Stop drawing on this window" title="Stop drawing on this window"></button>
+<script src="i18n.js"></script>
+<script src="scene.js"></script>
+<script src="icons.js"></script>
+<script src="tools.js"></script>
+</body>
+</html>
