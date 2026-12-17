@@ -1,13 +1,14 @@
 //! The picture of the window on the drawing area, with what is drawn on it: what the
 //! person is looking at when they talk about it, and so what the model is given.
 //!
-//! The picture is kept as it was given to the Canvas window, masked. Shapes and strokes
-//! are painted onto a copy; text is not (there is no font here) and is read from the
-//! scene instead.
+//! The picture is kept as it was given to the Canvas window, masked. What is drawn is
+//! painted onto a copy: shapes and strokes everywhere, text and labels on Windows.
 
 use canvas_core::Author;
 use canvas_core::scene::{Shape, VisualObject};
 use spectrum_contracts::{Image, PixelFormat};
+
+mod text;
 
 /// A captured picture, masked, with how it was masked.
 #[derive(Clone)]
@@ -123,6 +124,9 @@ fn line(image: &mut Image, from: Point, to: Point, width: f64, rgb: [u8; 3]) {
     }
 }
 
+/// The height of the Canvas window's letters, in canvas units (`#scene text`).
+const LETTERS: f64 = 14.0;
+
 /// Paints `objects` onto `image`, `scale` image pixels to a canvas unit.
 pub fn draw(image: &mut Image, objects: &[VisualObject], scale: f64) {
     for object in objects {
@@ -136,11 +140,42 @@ pub fn draw(image: &mut Image, objects: &[VisualObject], scale: f64) {
         for pair in points.windows(2) {
             line(image, at(pair[0]), at(pair[1]), width, rgb);
         }
+        if object.text.is_empty() {
+            continue;
+        }
+        let place = match &object.shape {
+            Shape::Text { x, y } => text::Place::From(x * scale, y * scale),
+            Shape::Connector { .. } => continue,
+            _ => {
+                let Some((l, t, r, b)) = bounds(object) else {
+                    continue;
+                };
+                text::Place::Around((l + r) / 2.0 * scale, (t + b) / 2.0 * scale)
+            }
+        };
+        // A label is one line in the window; a text object keeps its lines.
+        match &object.shape {
+            Shape::Text { .. } => text::paint(image, &object.text, place, LETTERS * scale, rgb),
+            _ => {
+                let one = object.text.replace('\n', " ");
+                text::paint(image, &one, place, LETTERS * scale, rgb);
+            }
+        }
     }
 }
 
-/// The most drawings of the person's that a message describes.
+/// The most drawings of the person's that a message describes, and the most of one
+/// text that it quotes.
 const DESCRIBED: usize = 6;
+const QUOTED: usize = 120;
+
+fn quoted(text: &str) -> String {
+    let mut out: String = text.chars().take(QUOTED).collect();
+    if out.len() < text.len() {
+        out.push('…');
+    }
+    format!("{out:?}")
+}
 
 /// What the person drew and where, in the picture's pixels, for the note that goes with
 /// a message. Nothing when they drew nothing.
@@ -155,7 +190,12 @@ pub fn describe(objects: &[VisualObject], scale: f64, size: (u32, u32)) -> Optio
             let y = |v: f64| (v * scale).round().clamp(0.0, f64::from(size.1));
             let ink = &o.style.stroke;
             Some(match o.shape.kind() {
-                "text" => format!("a {ink} text starting at ({}, {})", x(l), y(t)),
+                "text" => format!(
+                    "a {ink} text {} starting at ({}, {})",
+                    quoted(&o.text),
+                    x(l),
+                    y(t)
+                ),
                 kind => format!(
                     "a {ink} {kind} covering ({}, {}) to ({}, {})",
                     x(l),
@@ -254,6 +294,109 @@ mod tests {
         draw(&mut image, s.objects(), 1.0);
         assert_eq!(at(&image, 60, 20)[3], 255);
         assert_eq!(at(&image, 60, 35)[3], 0);
+    }
+
+    fn written(shape: Shape, text: &str) -> Scene {
+        let mut scene = Scene::new("t".into(), SceneConfig::default());
+        let op = Op::Create(NewObject {
+            shape,
+            style: Style {
+                stroke: "#ef4444".into(),
+                fill: None,
+                width: 1.0,
+            },
+            text: text.into(),
+        });
+        scene.apply(Author::Human, 0, &[op]).unwrap();
+        scene
+    }
+
+    /// Left, top, right and bottom of the pixels that are no longer blank.
+    #[cfg(windows)]
+    fn inked(image: &Image) -> Option<(usize, usize, usize, usize)> {
+        let mut found: Option<(usize, usize, usize, usize)> = None;
+        for y in 0..80 {
+            for x in 0..100 {
+                if at(image, x, y)[3] != 0 {
+                    let b = found.get_or_insert((x, y, x, y));
+                    *b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+                }
+            }
+        }
+        found
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_text_is_painted_from_where_it_was_put_in_any_script() {
+        for words in ["Here", "여기"] {
+            let s = written(Shape::Text { x: 10.0, y: 30.0 }, words);
+            let mut image = blank(PixelFormat::Rgba8);
+            draw(&mut image, s.objects(), 1.0);
+            let (l, t, r, b) = inked(&image).expect(words);
+            assert!((8..16).contains(&l), "{words}: left {l}");
+            assert!((27..38).contains(&t), "{words}: top {t}");
+            assert!(r < 60 && b < 50, "{words}: to ({r}, {b})");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn each_line_of_a_text_is_painted_below_the_last() {
+        let height = |words: &str| {
+            let s = written(Shape::Text { x: 10.0, y: 10.0 }, words);
+            let mut image = blank(PixelFormat::Rgba8);
+            draw(&mut image, s.objects(), 1.0);
+            let (_, t, _, b) = inked(&image).unwrap();
+            b - t
+        };
+        assert!(height("H\nH") >= height("H") + 14);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_text_that_would_run_off_the_picture_is_moved_in_as_the_window_shows_it() {
+        let s = written(Shape::Text { x: 92.0, y: 30.0 }, "Here");
+        let mut image = blank(PixelFormat::Rgba8);
+        draw(&mut image, s.objects(), 1.0);
+        let (l, _, r, _) = inked(&image).unwrap();
+        assert!((60..80).contains(&l) && r >= 90, "{l}..{r}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shapes_label_is_painted_in_its_middle() {
+        let s = written(
+            Shape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 80.0,
+            },
+            "ok",
+        );
+        let mut image = blank(PixelFormat::Rgba8);
+        draw(&mut image, s.objects(), 1.0);
+        let middle = (25..55).any(|y| (35..65).any(|x| at(&image, x, y)[3] != 0));
+        assert!(middle);
+    }
+
+    #[test]
+    fn shifting_text_into_the_picture_follows_the_window() {
+        assert_eq!(text::shift_into(92.0, 30.0, 100.0), -22.0);
+        assert_eq!(text::shift_into(10.0, 200.0, 100.0), -10.0);
+        assert_eq!(text::shift_into(-5.0, 30.0, 100.0), 5.0);
+        assert_eq!(text::shift_into(120.0, 30.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn what_the_person_wrote_is_quoted_in_the_description() {
+        let s = written(Shape::Text { x: 5.0, y: 6.0 }, "여기 이상함");
+        assert_eq!(
+            describe(s.objects(), 1.0, (100, 80)).unwrap(),
+            "the person drew on it, newest first: a #ef4444 text \"여기 이상함\" starting \
+             at (5, 6) (picture pixels)"
+        );
     }
 
     #[test]

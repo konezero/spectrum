@@ -107,7 +107,7 @@ pub struct Shared {
     board: Mutex<Option<Board>>,
     /// The picture last given to the canvas window to draw on, as it was given: masked.
     /// It is what the person sees while the board shows it, whatever the window does since.
-    picture: Mutex<Option<crate::picture::Picture>>,
+    picture: Mutex<Held>,
     /// While the person's cursor is over Canvas's own windows: where it last rested
     /// outside them, if anywhere. `None` while it is elsewhere.
     pointer_in_canvas: Mutex<Option<Option<Position>>>,
@@ -124,6 +124,46 @@ pub struct Over {
     pub width: f64,
     pub height: f64,
 }
+
+/// Why a position in the window's pixels was not taken.
+pub enum Refusal {
+    Stale(&'static str),
+    Outside(u32, u32),
+}
+
+/// The picture kept for the drawing area, and what each model was last shown of the
+/// window, so that a position read off one picture is never put on another.
+#[derive(Default)]
+pub struct Held {
+    picture: Option<crate::picture::Picture>,
+    /// Counts the pictures that have been kept, taken away included.
+    revision: u64,
+    /// The window has said it shows this picture.
+    shown: bool,
+    given: [Given; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+enum Given {
+    #[default]
+    Nothing,
+    Live,
+    Picture(u64),
+}
+
+/// Who an image of the window is given to.
+#[derive(Clone, Copy)]
+pub enum Viewer {
+    /// A program on the local API, as the MCP server.
+    Api,
+    /// The model Canvas talks to itself.
+    Model,
+}
+
+const STALE_LIVE: &str = "a picture of the window was put on the drawing area after you \
+     looked; look at it before pointing";
+const STALE_PICTURE: &str = "the picture you looked at was replaced, taken away or hidden; \
+     look again before pointing";
 
 /// The picture on the drawing area. Its own size is in canvas units, with its top left
 /// at the origin; `image` is its size in captured pixels.
@@ -162,7 +202,7 @@ impl Shared {
             interactions: Mutex::new(spectrum_runtime::Interactions::default()),
             desktop_messages: Mutex::new(BTreeSet::new()),
             board: Mutex::new(None),
-            picture: Mutex::new(None),
+            picture: Mutex::new(Held::default()),
             pointer_in_canvas: Mutex::new(None),
             over: Mutex::new(None),
         })
@@ -171,6 +211,17 @@ impl Shared {
     /// The newest frame of what Canvas observes, masked as any image it gives, for the
     /// canvas window to draw on. Nothing is sent or written.
     pub fn base_image(&self) -> Result<String, String> {
+        let (picture, url) = self.take_image()?;
+        self.set_picture(Some(picture));
+        Ok(url)
+    }
+
+    /// The same image for something else to show: the drawing area's picture stays.
+    pub fn window_image(&self) -> Result<String, String> {
+        Ok(self.take_image()?.1)
+    }
+
+    fn take_image(&self) -> Result<(crate::picture::Picture, String), String> {
         let checked = checked_image(self, "").map_err(|reply| {
             serde_json::from_slice::<Value>(&reply.body)
                 .ok()
@@ -178,28 +229,122 @@ impl Shared {
                 .unwrap_or_else(|| "the image could not be taken".into())
         })?;
         let png = spectrum_photon::encode_png(&checked.image).map_err(|e| e.to_string())?;
-        self.set_picture(Some(crate::picture::Picture {
+        let picture = crate::picture::Picture {
             image: checked.image,
             masking: checked.masking,
             painted: checked.painted,
             unverified_past: checked.unverified_past,
-        }));
-        Ok(format!("data:image/png;base64,{}", outgoing::base64(&png)))
+        };
+        Ok((
+            picture,
+            format!("data:image/png;base64,{}", outgoing::base64(&png)),
+        ))
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.picture.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_picture(&self, picture: Option<crate::picture::Picture>) {
-        *self.picture.lock().unwrap_or_else(|e| e.into_inner()) = picture;
+        {
+            let mut held = self.held();
+            if held.picture.is_none() && picture.is_none() {
+                return;
+            }
+            held.picture = picture;
+            held.revision += 1;
+            held.shown = false;
+        }
+        // Where the model pointed was on the picture that is gone.
+        let now = self.now();
+        let hidden = {
+            let mut workspace = self.workspace();
+            matches!(
+                workspace.pointer(Author::Assistant),
+                Some(Position {
+                    space: Space::Blank,
+                    ..
+                })
+            ) && workspace.hide_pointer(Author::Assistant, now).is_ok()
+        };
+        if hidden {
+            self.notify_windows();
+        }
+    }
+
+    /// Records what `viewer` was just shown of the window: the picture of that
+    /// revision, or with `None` the window itself. A look at the window while a picture
+    /// is shown is a look aside, and positions stay the picture's.
+    pub fn note_given(&self, viewer: Viewer, picture: Option<u64>) {
+        let board = *self.board();
+        let mut held = self.held();
+        let shown = held.shown && board.is_some() && held.picture.is_some();
+        match picture {
+            Some(revision) => held.given[viewer as usize] = Given::Picture(revision),
+            None if !shown => held.given[viewer as usize] = Given::Live,
+            None => {}
+        }
+    }
+
+    /// Puts the model's pointer at (`x`, `y`) of what `viewer` calls the window: pixels
+    /// of the picture while one is shown, else `live` places it. Refused when that is
+    /// no longer what `viewer` was shown. The picture cannot change in between.
+    pub fn point_at_window<T>(
+        &self,
+        viewer: Viewer,
+        (x, y): (f64, f64),
+        live: impl FnOnce() -> Result<Position, T>,
+        refuse: impl FnOnce(Refusal) -> T,
+    ) -> Result<Result<Revision, CanvasError>, T> {
+        let board = *self.board();
+        let held = self.held();
+        let shown = board.zip(held.picture.as_ref()).filter(|(b, p)| {
+            held.shown && (p.image.region.width, p.image.region.height) == b.image
+        });
+        let position = match (held.given[viewer as usize], shown) {
+            (Given::Picture(seen), Some(_)) if seen != held.revision => {
+                return Err(refuse(Refusal::Stale(STALE_PICTURE)));
+            }
+            (Given::Picture(_), None) => return Err(refuse(Refusal::Stale(STALE_PICTURE))),
+            (Given::Live, Some(_)) => return Err(refuse(Refusal::Stale(STALE_LIVE))),
+            (_, Some((b, _))) => {
+                let (w, h) = b.image;
+                let inside = (0.0..=f64::from(w)).contains(&x) && (0.0..=f64::from(h)).contains(&y);
+                if matches!(viewer, Viewer::Model) && !inside {
+                    return Err(refuse(Refusal::Outside(w, h)));
+                }
+                Position {
+                    space: Space::Blank,
+                    x: x * b.width / f64::from(w),
+                    y: y * b.height / f64::from(h),
+                }
+            }
+            (_, None) => live()?,
+        };
+        let now = self.now();
+        Ok(self
+            .workspace()
+            .move_pointer(Author::Assistant, position, now))
     }
 
     /// The picture the board shows, with what is drawn on it, and how many canvas units
     /// wide and high it is shown. `None` while the board shows no picture.
+    #[cfg(test)]
     pub fn board_picture(&self) -> Option<(crate::picture::Picture, (f64, f64))> {
+        self.numbered_picture().map(|(p, size, _)| (p, size))
+    }
+
+    /// The same, with the picture's revision, for [`Shared::note_given`].
+    pub fn numbered_picture(&self) -> Option<(crate::picture::Picture, (f64, f64), u64)> {
         let board = (*self.board())?;
-        let held = self.picture.lock().unwrap_or_else(|e| e.into_inner());
+        let held = self.held();
         let mut picture = held
+            .picture
             .as_ref()
+            .filter(|_| held.shown)
             .filter(|p| (p.image.region.width, p.image.region.height) == board.image)?
             .clone();
+        let revision = held.revision;
         drop(held);
         let scale = f64::from(board.image.0) / board.width;
         crate::picture::draw(
@@ -207,7 +352,7 @@ impl Shared {
             self.workspace().scene().objects(),
             scale,
         );
-        Some((picture, (board.width, board.height)))
+        Some((picture, (board.width, board.height), revision))
     }
 
     /// Told by the pointer thread: the cursor is over Canvas's own windows (with where it
@@ -239,6 +384,14 @@ impl Shared {
     }
 
     pub fn set_board(&self, board: Option<Board>) {
+        if let Some(b) = board {
+            let mut held = self.held();
+            let is_it = held
+                .picture
+                .as_ref()
+                .is_some_and(|p| (p.image.region.width, p.image.region.height) == b.image);
+            held.shown |= is_it;
+        }
         *self.board() = board;
         self.notify_windows();
     }
@@ -1604,12 +1757,12 @@ fn image(shared: &Shared, query: &str) -> Reply {
     // While the board shows a picture, that is what the person means by the window; a
     // frame asked for by id is still that frame.
     let board = match query_value(query, "frame") {
-        None => shared.board_picture(),
+        None => shared.numbered_picture(),
         Some(_) => None,
     };
-    let from_board = board.is_some();
+    let from_board = board.as_ref().map(|(_, _, revision)| *revision);
     let checked = match board {
-        Some((picture, _)) => match picture_part(picture, query) {
+        Some((picture, _, _)) => match picture_part(picture, query) {
             Ok(c) => c,
             Err(reply) => return reply,
         },
@@ -1636,7 +1789,8 @@ fn image(shared: &Shared, query: &str) -> Reply {
                 ("X-Unverified-Past", checked.unverified_past.to_string()),
                 ("X-Past-Changed", checked.past_changed.to_string()),
             ];
-            if from_board {
+            shared.note_given(Viewer::Api, from_board);
+            if from_board.is_some() {
                 headers.push(("X-Picture", "board".to_owned()));
             }
             if scale < 100 {
@@ -1790,26 +1944,34 @@ pub fn route(shared: &Shared, method: &str, target: &str, body: &[u8]) -> Reply 
                 None | Some("screen") => (Space::Screen, x, y),
                 Some("board") => (Space::Blank, x, y),
                 // Pixels of an image of the observed window, as `/v1/image` gives it.
-                Some("window") if shared.board_picture().is_some() => {
-                    match shared.board_picture() {
-                        Some((p, (w, h))) => (
-                            Space::Blank,
-                            x * w / f64::from(p.image.region.width),
-                            y * h / f64::from(p.image.region.height),
-                        ),
-                        None => return error(409, "no_surface", "the picture was taken away"),
-                    }
-                }
                 Some("window") => {
-                    let shown = shared.observer().map(|o| o.status_json());
-                    let at = shown.as_ref().and_then(|s| {
-                        let window = &s["window"]["bounds"];
-                        Some((window["x"].as_f64()?, window["y"].as_f64()?))
-                    });
-                    let Some((left, top)) = at else {
-                        return error(409, "no_surface", "no window is observed");
+                    let live = || {
+                        let shown = shared.observer().map(|o| o.status_json());
+                        let at = shown.as_ref().and_then(|s| {
+                            let window = &s["window"]["bounds"];
+                            Some((window["x"].as_f64()?, window["y"].as_f64()?))
+                        });
+                        let Some((left, top)) = at else {
+                            return Err(error(409, "no_surface", "no window is observed"));
+                        };
+                        Ok(Position {
+                            space: Space::Screen,
+                            x: left + x,
+                            y: top + y,
+                        })
                     };
-                    (Space::Screen, left + x, top + y)
+                    let refuse = |refusal| match refusal {
+                        Refusal::Stale(why) => error(409, "stale_picture", why),
+                        Refusal::Outside(w, h) => error(
+                            400,
+                            "invalid_argument",
+                            &format!("outside the {w}x{h} pixels of the picture"),
+                        ),
+                    };
+                    return match shared.point_at_window(Viewer::Api, (x, y), live, refuse) {
+                        Ok(r) => revision(r, 200),
+                        Err(reply) => reply,
+                    };
                 }
                 Some(_) => {
                     return error(
@@ -2408,6 +2570,94 @@ mod tests {
         // With the board put away, there is no picture to give.
         shared.set_board(None);
         assert_ne!(route(&shared, "GET", "/v1/image", b"").status, 200);
+    }
+
+    fn point(shared: &Shared) -> Reply {
+        route(
+            shared,
+            "POST",
+            "/v1/pointer",
+            br#"{"on":"window","x":80.5,"y":70.5}"#,
+        )
+    }
+
+    fn kind(reply: &Reply) -> Value {
+        serde_json::from_slice::<Value>(&reply.body).unwrap()["error"]["kind"].clone()
+    }
+
+    /// Puts another picture of the same size where the last one was.
+    fn retake(shared: &Shared) {
+        let picture = shared.board_picture().unwrap().0;
+        let board = *shared.board();
+        shared.set_picture(Some(picture));
+        shared.set_board(board);
+    }
+
+    #[test]
+    fn a_position_read_off_one_picture_is_not_put_on_another_of_the_same_size() {
+        let shared = with_picture();
+        assert_eq!(route(&shared, "GET", "/v1/image", b"").status, 200);
+        assert_eq!(point(&shared).status, 200);
+        retake(&shared);
+        let reply = point(&shared);
+        assert_eq!(reply.status, 409);
+        assert_eq!(kind(&reply), "stale_picture");
+        assert_eq!(shared.board_json()["assistant_pointer"], Value::Null);
+        assert_eq!(route(&shared, "GET", "/v1/image", b"").status, 200);
+        assert_eq!(point(&shared).status, 200);
+    }
+
+    #[test]
+    fn a_position_read_off_a_picture_is_not_put_on_the_window_when_it_is_gone() {
+        for gone in [
+            (|s: &Shared| s.set_board(None)) as fn(&Shared),
+            |s: &Shared| {
+                s.set_picture(None);
+                s.set_board(None);
+            },
+        ] {
+            let shared = with_picture();
+            assert_eq!(route(&shared, "GET", "/v1/image", b"").status, 200);
+            gone(&shared);
+            assert_eq!(kind(&point(&shared)), "stale_picture");
+        }
+    }
+
+    #[test]
+    fn a_position_read_off_the_window_is_not_put_on_a_picture_taken_since() {
+        let shared = with_picture();
+        // A look at the window beside a shown picture changes nothing.
+        shared.note_given(Viewer::Api, None);
+        assert_eq!(point(&shared).status, 200);
+        let board = *shared.board();
+        shared.set_board(None);
+        shared.note_given(Viewer::Api, None);
+        shared.set_board(board);
+        assert_eq!(kind(&point(&shared)), "stale_picture");
+        // What one viewer was shown says nothing of the other.
+        shared.note_given(Viewer::Model, Some(0));
+        assert_eq!(route(&shared, "GET", "/v1/image", b"").status, 200);
+        assert_eq!(point(&shared).status, 200);
+    }
+
+    #[test]
+    fn the_models_arrow_leaves_with_the_picture_it_was_on() {
+        let shared = with_picture();
+        assert_eq!(point(&shared).status, 200);
+        assert_ne!(shared.board_json()["assistant_pointer"], Value::Null);
+        retake(&shared);
+        assert_eq!(shared.board_json()["assistant_pointer"], Value::Null);
+    }
+
+    #[test]
+    fn a_picture_the_window_has_not_shown_yet_is_not_given() {
+        let shared = with_picture();
+        let picture = shared.board_picture().unwrap().0;
+        shared.set_picture(Some(picture));
+        assert!(shared.board_picture().is_none());
+        let board = *shared.board();
+        shared.set_board(board);
+        assert!(shared.board_picture().is_some());
     }
 
     #[test]

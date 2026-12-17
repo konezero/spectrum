@@ -174,6 +174,8 @@
     "This is the picture that will be saved. Check that it shows nothing private: masking does not catch everything.": "이 그림이 저장됩니다. 보이면 안 되는 내용이 없는지 확인하세요. 비밀값 가리기가 모든 것을 잡지는 못합니다.",
     "The picture that will be saved": "저장될 그림",
     "Open the folder": "폴더 열기",
+    "Save to": "저장 위치",
+    "Change": "변경",
     "The window behind the drawings could not be included: {why}": "그림 뒤의 창 화면은 넣을 수 없습니다: {why}",
     "There is nothing to save yet: draw something or talk first.": "아직 저장할 것이 없습니다. 먼저 그리거나 대화해 보세요.",
     "Saved in {path}": "저장했습니다: {path}",

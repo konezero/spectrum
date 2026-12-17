@@ -1055,6 +1055,8 @@ fn main() {
             export::export_background,
             export::export_document,
             export::open_document_folder,
+            export::export_folder,
+            export::choose_export_folder,
             partner::commands::desktop_state,
             partner::commands::desktop_projects,
             partner::commands::desktop_options,

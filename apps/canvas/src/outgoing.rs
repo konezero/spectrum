@@ -22,7 +22,7 @@ use spectrum_contracts::Rect;
 use std::sync::Arc;
 
 use crate::access;
-use crate::api::Shared;
+use crate::api::{Refusal, Shared, Viewer};
 use crate::mask::Mask;
 use crate::observe::{Observer, Target};
 use crate::ocr;
@@ -534,34 +534,28 @@ pub fn run_tool(
             let (Some(x), Some(y)) = (args["x"].as_f64(), args["y"].as_f64()) else {
                 return ToolResult::text("error: x and y must be numbers");
             };
-            let board = shared.board_picture();
-            let (w, h) = board.as_ref().map_or(v.size, |(p, _)| {
-                (p.image.region.width, p.image.region.height)
-            });
-            if !(0.0..=f64::from(w)).contains(&x) || !(0.0..=f64::from(h)).contains(&y) {
-                return ToolResult::text(format!("error: outside the {w}x{h} pixels observed"));
-            }
-            let position = if let Some((_, (bw, bh))) = board {
-                Position {
-                    space: Space::Blank,
-                    x: x * bw / f64::from(w),
-                    y: y * bh / f64::from(h),
+            let live = || {
+                let (w, h) = v.size;
+                if !(0.0..=f64::from(w)).contains(&x) || !(0.0..=f64::from(h)).contains(&y) {
+                    return Err(format!("error: outside the {w}x{h} pixels observed"));
                 }
-            } else {
                 let Some((ox, oy)) = v.origin else {
-                    return ToolResult::text("error: the window has closed");
+                    return Err("error: the window has closed".to_owned());
                 };
-                Position {
+                Ok(Position {
                     space: Space::Screen,
                     x: f64::from(ox) + x,
                     y: f64::from(oy) + y,
-                }
+                })
             };
-            done(
-                shared
-                    .workspace()
-                    .move_pointer(Author::Assistant, position, now),
-            )
+            let refuse = |refusal| match refusal {
+                Refusal::Stale(why) => format!("error: {why}"),
+                Refusal::Outside(w, h) => format!("error: outside the {w}x{h} pixels observed"),
+            };
+            match shared.point_at_window(Viewer::Model, (x, y), live, refuse) {
+                Ok(r) => done(r),
+                Err(why) => ToolResult::text(why),
+            }
         }
         ("look", Some(Ok(v))) => look(shared, channel, &args, &v),
         (other, _) => ToolResult::text(format!("error: no such tool: {other}")),
@@ -599,8 +593,12 @@ fn look(shared: &Shared, channel: &'static str, args: &Value, v: &View) -> ToolR
     let board = if screen || observing_screen {
         None
     } else {
-        shared.board_picture().map(|(p, _)| p)
+        shared
+            .numbered_picture()
+            .map(|(p, _, revision)| (p, revision))
     };
+    let revision = board.as_ref().map(|(_, revision)| *revision);
+    let board = board.map(|(p, _)| p);
     let bounds = if screen {
         match shared.screen_size() {
             Some(size) => size,
@@ -740,6 +738,9 @@ fn look(shared: &Shared, channel: &'static str, args: &Value, v: &View) -> ToolR
         masks: Vec::new(),
         note: Some(notes.join("; ")),
     });
+    if !screen && !observing_screen {
+        shared.note_given(Viewer::Model, revision);
+    }
     ToolResult {
         output: format!("ok: the image follows ({sw}x{sh})"),
         image: Some((data_url, description)),

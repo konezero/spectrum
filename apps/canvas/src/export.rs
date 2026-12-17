@@ -30,7 +30,7 @@ pub fn export_background(
     let Some((width, height)) = shared.over_size() else {
         return Ok(json!({"layer": null}));
     };
-    Ok(match shared.base_image() {
+    Ok(match shared.window_image() {
         Ok(image) => json!({"layer": {"width": width, "height": height}, "image": image}),
         Err(why) => json!({"layer": {"width": width, "height": height}, "why": why}),
     })
@@ -142,17 +142,146 @@ fn png_of(data_url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// A development build can be pointed elsewhere, for trying the save screen out.
+fn dev_documents() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        std::env::var_os("SPECTRUM_CANVAS_DEV_DOCUMENTS").map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
+/// Where the folder the person chose is remembered.
+fn choice_file() -> Option<PathBuf> {
+    match dev_documents() {
+        Some(dir) => Some(dir.join("save-location.json")),
+        None => Some(canvas_client::discovery_path()?.with_file_name("save-location.json")),
+    }
+}
+
+/// The folder remembered in `file`, while it is there.
+fn chosen_in(file: &Path) -> Option<PathBuf> {
+    let value: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let path = PathBuf::from(value["folder"].as_str()?);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
+fn remember_in(file: &Path, folder: &Path) -> Result<(), String> {
+    let say = |e: std::io::Error| format!("could not remember the folder: {e}");
+    let text = folder.to_str().ok_or("that folder's name cannot be kept")?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(say)?;
+    }
+    std::fs::write(file, json!({"folder": text}).to_string()).map_err(say)
+}
+
+/// Where documents are saved: the folder the person chose, else one of their documents.
 fn documents(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    // A development build can be pointed elsewhere, for trying the save screen out.
-    #[cfg(debug_assertions)]
-    if let Some(dir) = std::env::var_os("SPECTRUM_CANVAS_DEV_DOCUMENTS") {
-        return Ok(PathBuf::from(dir));
+    if let Some(dir) = choice_file().and_then(|f| chosen_in(&f)) {
+        return Ok(dir);
+    }
+    if let Some(dir) = dev_documents() {
+        return Ok(dir);
     }
     let dir = app
         .path()
         .document_dir()
         .map_err(|e| format!("no documents folder: {e}"))?;
     Ok(dir.join("Spectrum Canvas"))
+}
+
+fn folder_json(app: &tauri::AppHandle) -> Result<Value, String> {
+    Ok(json!({
+        "path": documents(app)?.display().to_string(),
+        "can_choose": cfg!(windows),
+    }))
+}
+
+/// Where the next document goes, for the save screen.
+#[tauri::command]
+pub fn export_folder(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Result<Value, String> {
+    only_chat(&window)?;
+    folder_json(&app)
+}
+
+/// Asks the person for a folder with the system's own dialog and remembers it. Only the
+/// dialog names the folder; the page cannot. Closing the dialog changes nothing.
+#[tauri::command]
+pub async fn choose_export_folder(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+) -> Result<Value, String> {
+    only_chat(&window)?;
+    #[cfg(windows)]
+    {
+        let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let start = documents(&app).ok();
+        // On a thread of its own: the dialog runs its own message loop until answered.
+        let (answer, picked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(pick_folder(owner, start.as_deref()));
+        });
+        let picked = tauri::async_runtime::spawn_blocking(move || picked.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())??;
+        if let Some(folder) = picked {
+            let file = choice_file().ok_or("no place for the settings file")?;
+            remember_in(&file, &folder)?;
+        }
+    }
+    folder_json(&app)
+}
+
+#[cfg(windows)]
+fn pick_folder(owner: isize, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
+        SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HRESULT, PCWSTR};
+
+    let show = || -> windows::core::Result<Option<PathBuf>> {
+        // SAFETY: COM is initialised on this thread, the interfaces are used only here
+        // and are released before it is uninitialised.
+        unsafe {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+            if let Some(start) = start {
+                let wide: Vec<u16> = start.as_os_str().encode_wide().chain([0]).collect();
+                let item: windows::core::Result<IShellItem> =
+                    SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None);
+                if let Ok(item) = item {
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
+            if let Err(e) = dialog.Show(Some(HWND(owner as *mut _))) {
+                if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                    return Ok(None);
+                }
+                return Err(e);
+            }
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(name.0 as *const _));
+            Ok(path)
+        }
+    };
+    // SAFETY: paired with CoUninitialize below, on the same thread.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .map_err(|e| format!("could not open the folder dialog: {e}"))?;
+    let result = show();
+    // SAFETY: every COM object made by `show` is gone by now.
+    unsafe { CoUninitialize() };
+    result.map_err(|e| format!("could not open the folder dialog: {e}"))
 }
 
 /// Writes the document the person saw and returns its folder.
@@ -277,6 +406,20 @@ mod tests {
         assert!(text.contains("`abc`") && text.contains("리비전 7"));
         let bare = markdown("x", "abc", 1, false, &[], false);
         assert!(!bare.contains("picture.png") && !bare.contains("Conversation"));
+    }
+
+    #[test]
+    fn a_chosen_folder_is_remembered_while_it_is_there() {
+        let parent = std::env::temp_dir().join(format!("canvas-choice-{}", std::process::id()));
+        let folder = parent.join("내 문서");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = parent.join("save-location.json");
+        assert_eq!(chosen_in(&file), None);
+        remember_in(&file, &folder).unwrap();
+        assert_eq!(chosen_in(&file), Some(folder.clone()));
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(chosen_in(&file), None);
+        std::fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]
