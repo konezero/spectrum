@@ -394,6 +394,8 @@
     const title = w ? w.title : (state.observation ? t("(the whole screen)") : null);
     if (title !== observedTitle) {
       observedTitle = title;
+      // Observation can begin after the list was first filled, as with --observe.
+      fillPicker();
       picker.title = title ? t("Observing: {title}", { title }) : t("Nothing is observed");
     }
     const r = state.look_request;
